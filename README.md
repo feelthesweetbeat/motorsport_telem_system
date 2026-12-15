@@ -13,6 +13,7 @@ against a stored centreline, and drives a transparent-OLED driver HUD.
 | [hardware-reference.md](hardware-reference.md) | Every physical part: fitted, on order, ruled out. Pin map, radio and antenna specs, the LPX 900 pinout, and bench gotchas. |
 | [toolchain.md](toolchain.md) | The pinned build tools with versions and SHA-256s, how to restore `toolchain/` on a fresh clone, the commit each submodule is pinned to, and why a wrong `cmake` is refused. |
 | [NOTICE.md](NOTICE.md) | The licence statement and a table of every third-party component's licence, plus data attribution. The licence text is in [LICENSE](LICENSE). |
+| [decisions.md](.claude/decisions.md), [journal.md](.claude/journal.md) | Key decisions with their reasons and status; and what was done each day, newest first. |
 | [backup/\*/README.md](backup/) | Dated source snapshots ([2026-09-30](backup/2026-09-30_1515_pre-laptiming/README.md), [2026-10-01](backup/2026-10-01_2342_laptiming-hud-filters/README.md), [2026-10-20](backup/2026-10-20_2331_venues-trackedit-zupt/README.md)). Only the READMEs are tracked; they record what was verified at each point. |
 
 ## Hardware

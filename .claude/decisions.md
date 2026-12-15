@@ -1,0 +1,216 @@
+# Decisions
+
+Key decisions only: the ones that shape the design, are costly to reverse, or
+would be hard to reconstruct from the code later. Each says what was decided,
+why, and its status. Day-to-day work goes in [journal.md](journal.md).
+
+Newest first. When a decision is replaced, do not delete it: set its status to
+**Superseded by** the new entry. Entries before 2026-12-09 were reconstructed
+from dated notes; where a date was not recorded, it says so.
+
+---
+
+## Phone display will replace the HUD — direction set, code not removed
+
+**2026-12-09 · Status: intended, not executed**
+
+The driver HUD (SparkFun Qwiic Transparent OLED on `Wire1`) is to be replaced
+eventually by a phone showing the live telemetry over Bluetooth. Nothing has
+been removed: the HUD code, its I2C bus and its 10 Hz refresh are all still in
+the firmware and in use.
+
+*When it happens, record here: the date, what was deleted (HUD driver, the
+`Wire1` bus, the 10 Hz timer), and what replaced it.*
+
+## Phone link: an ESP32 Bluetooth bridge on Serial3, not the Due's native USB
+
+**By 2026-12-09 · Status: decided; firmware side done, ESP32 sketch not written**
+
+The Due's second (native) USB port was ruled out. Its driver
+(`uotghs_device.c:220`) spins with no timeout waiting for the host, and
+`availableForWrite()` returns a constant, so a phone that stops reading would
+wedge the 100 Hz loop. A UART cannot do that, because it drains unconditionally.
+A SparkFun Thing Plus ESP32-WROOM bridges `Serial3` to Bluetooth SPP.
+
+## The phone gets a mirror of the live stream, a separate command path, and one command
+
+**2026-12-09 · Status: implemented and flashed**
+
+`Serial3` carries the same binary frames as the radio, byte for byte (framing
+shared through `binWriteWire`). It does **not** carry the SD-backfill replay or
+SD download blocks. The phone has its own dispatcher (`handlePhoneCommand`) so it
+can never throw a red flag, stop the logger, or interleave with a download. Only
+`SCHEMA` is accepted for now; the reply goes to the requester, not both ports.
+
+## Replace the XBee-PRO 900 with the XBee LPX 900 at 110 kbps
+
+**By 2026-11-29 · Status: on order, not yet fitted**
+
+Same transparent-serial role on `Serial1`, so no firmware restructuring. `BR` is
+to be 110 kbps on both ends: the only rate that carries the 40 Hz stream and
+improves link budget. The 10 kbps rate cannot carry it. Footprint pitch is still
+to be confirmed.
+
+## RaceCapture is abandoned, and its code is dead
+
+**2026-11-13 · Status: in force**
+
+Never use RaceCapture. Every awkward radio constraint (9600 baud, ~13 channels,
+~5 Hz) existed only to satisfy that app. The radios were already back at 115200;
+removing the RCP code deleted dead code and 832 bytes of SRAM, not a live limit.
+It was adopted 2026-09-28 and superseded by the custom GUI two days later.
+
+## Only the vendored toolchain may configure the firmware
+
+**2026-11-01 incident, guard added 2026-11-13 · Status: in force**
+
+MSYS2 put its `cmake` on the machine PATH and silently took over the build.
+`CMakeLists.txt` now refuses any cmake not under `toolchain/`. See
+[toolchain.md](../toolchain.md).
+
+## One venue source: `/TRACKS/*.TRK`
+
+**2026-11-01 (user: "only one source") · Status: in force**
+
+No compiled-in venues, no `TRACKS.TXT`, no `TRACK.DAT`. The layers had hidden
+real disagreement (an override 7.7 m and 0.889° from its own `.TRK`) with no
+error. One file, or a loud failure. Design in `estimator.md` §17.
+
+## The SD card is grouped into `/TRACKS`, `/CONFIG`, `/LOGS`
+
+**2026-11-01 · Status: in force**
+
+Reads fall back to the card root; writes never do. A card formatted in a hurry
+trackside still boots and finds its venues and calibration, and new work lands in
+the right place. Refusing to run on an old layout would turn a spare card into a
+lost session.
+
+## README.md is capped at 1000 words
+
+**2026-11-01 (raised from 400) · Status: in force**
+
+The README orients; `estimator.md` is the engineering record. A cap keeps the two
+from converging. When an edit goes over, cut from the README, not the cap.
+
+## Lap timing is layered: receiver first, fused second, with recovery
+
+**2026-10-17 · Status: in force**
+
+User: "I want layered lap timing, receiver is first, then fused is second. If
+fused fails, use receiver, and ensure the fused can recover." Removing the
+6-state filter after it lost a session was the wrong fix: its accuracy was never
+the problem, being load-bearing was. A benefit too small to prove is not an
+argument for deleting it. General rule: raw measurement underneath, refined
+estimate on top, believed only while it agrees.
+
+## The zero-speed update decides "parked" from fix displacement, not the gyro
+
+**2026-10-20 · Status: in force**
+
+On TLM019 the 6-state reached 4,115 m of error on a stationary car. The cause was
+one gate counter shared by three measurements plus no zero-speed update. The
+gyro stillness test failed in both directions, so a fix-displacement anchor
+replaced it. See `estimator.md`.
+
+## Telemetry is binary, on-change and self-describing
+
+**2026-10-02 · Status: in force**
+
+Sync, length, flags, sequence, uptime, a changed-channel bitmap, values, CRC-16.
+4.4x less bandwidth measured (30.5 B against 132 B a frame), which leaves room for
+the car-health channels still to come. It does **not** improve RF link margin.
+The channel table lives only in the firmware, so the GUI and phone need no
+update when a channel is added.
+
+## Missed frames are repaired from the SD log, with no per-line ACK
+
+**2026-10-02 · Status: in force**
+
+An ACK per line would roughly double traffic on a half-duplex link, and the ACK
+can be lost too. The ground station tracks sequence gaps and asks only for what
+is missing, served from the SD log (a RAM ring covers about 20 s; the log covers
+everything).
+
+## All commands need a newline terminator
+
+**2026-09-30 · Status: in force**
+
+An earlier version dispatched a bare character the moment it arrived. A radio
+delivers data in packets, so the `G` of `GET <file>` was executed as a green flag
+and the rest parsed as garbage. Never reintroduce early single-character
+dispatch.
+
+## Custom live GUI: Python, PyQtGraph and PySide6
+
+**2026-09-30 · Status: in force**
+
+Built after the RaceCapture route proved too constrained. matplotlib stalls under
+live updates; pyqtgraph does not. Never store samples in `deque`s and call
+`np.fromiter()` per frame: measured 14.5 ms against a flat cost, and it got worse
+as buffers filled.
+
+## Never pass `-R` to bossac
+
+**2026-09-30 · Status: in force**
+
+A/B tested twice: with `-R` the chip is wedged, neither running the sketch nor in
+ROM SAM-BA, while the log still says "Verify successful".
+
+## Port `tsl_daq_tlm_hud.ino` to CMake, with no Arduino IDE
+
+**2026-09-16 · Status: done**
+
+`tsl_daq_tlm_hud.ino`, not the older 2018 `tsl_daq_tlm.ino`, is the source of
+truth. The libraries are vendored under `third_party/` so a checkout plus
+`toolchain/` is the whole build.
+
+## Do not rebuild the GUI executable unless asked
+
+**2026-10-02 · Status: in force**
+
+The packaging setup (PyInstaller, onedir, `gui/paths.py`) stays. A full build
+takes minutes and produces a 247 MB folder while the code still changes daily.
+onedir, not onefile: onefile would re-extract ~65 MB of map tiles on every launch.
+
+## One data directory, never a per-user profile
+
+**Date not recorded · Status: in force**
+
+Tracks, tiles, reference laps and logs live in the single directory in
+`gui/paths.py` (override: `TSL_DAQ_DATA`). A per-user copy once silently shadowed
+a corrected start/finish line. Files corrected here are the master.
+
+## Never shift a displayed unit by an SI prefix
+
+**Date not recorded · Status: in force**
+
+Speed is mph (the MATLAB-compatibility constraint was dropped 2026-10-01).
+`units.py` picks each channel's unit and `plain_axes()` stops pyqtgraph turning
+mph into `kmph`.
+
+---
+
+## Repository and publication (all 2026-12-14)
+
+### One repo for firmware and GUI; the rocket GUI stays a tab
+
+The GUI and firmware share frame format, `.TRK` format and command set; the
+rocket tab subclasses the car's window. Splitting would create version skew or
+duplicate ~2,600 lines. Revisit if the GUI gains another maintainer.
+
+### Vendored libraries are submodules at pinned commits
+
+`ArduinoCore-sam`, `DueTimer` and `SD`, at the commits in
+[toolchain.md](../toolchain.md). `I2Cdev`, `MPU9150` and `WiseChipHUD` stay as plain
+source.
+
+### The `testbed` venue is private
+
+Its tracks, reference laps and tiles are near the author's home. They are
+gitignored, purged from history before the first push, and examples use Laguna
+Seca instead.
+
+### GPL-3.0-or-later
+
+The firmware statically links the GPL-3.0-or-later `SD` library, which forces
+GPL-compatible terms on the whole binary. See [NOTICE.md](../NOTICE.md).

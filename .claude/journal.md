@@ -1,0 +1,103 @@
+# Journal
+
+What was accomplished each day, newest first. One entry per day, **100 words
+or fewer**. Key decisions, with their reasons, go in
+[decisions.md](decisions.md); this is only the record of the work.
+
+Entries before 2026-12-09 were reconstructed from dated notes, snapshot
+READMEs and the dated sections of `estimator.md`, so they are summaries of
+the day's main result, not complete logs.
+
+---
+
+## 2026-12-14
+
+Published the project. Wrote `.gitignore` (about 4.1 GB of 4.2 GB excluded), linked three vendored libraries as submodules at pinned commits, and pushed to GitHub. Purged the private testbed venue from history and swapped home coordinates for Laguna Seca in examples. Added the GPL-3.0-or-later `LICENSE`, `NOTICE.md`, author headers on 33 source files, `toolchain.md`, `CLAUDE.md`, `decisions.md` and this journal. Added the LPX 900 pinout from Digi's user guide and a full Due pin map; moved `hardware-reference.md` to the root. Confirmed the NAS name never reached GitHub.
+
+## 2026-12-11
+
+Researched connecting the XBee LPX 900 to a PC. Digi's public pages had no pin table. Established that the LPX has no USB (UART and SPI only), so a PC link needs a USB-UART carrier board.
+
+## 2026-12-10
+
+Created the git repository and a first `.gitignore`, unstaging ten files a partial `git add` had already staged. Found three vendored libraries are nested git repositories that git would skip.
+
+## 2026-12-09
+
+Mirrored the binary telemetry byte for byte to `Serial3` for an ESP32 Bluetooth bridge, and added a separate phone command path accepting only `SCHEMA`. Flashed and verified Serial1 unchanged: zero CRC failures across 2,384 frames, no frames lost, keyframe still exactly 134 bytes. Confirmed the installed MSVC cannot affect the build (byte-identical binary). Corrected the docs: the boot banner appears on COM10, not COM11.
+
+## 2026-11-29
+
+Updated `architecture.md` and `hardware-reference.md`: the XBee LPX 900 radios and the ESP32 Bluetooth board recorded as on order, with link budget and RF range analysis.
+
+## 2026-11-13
+
+Declared RaceCapture dead and deleted its code (832 bytes of SRAM freed). Added the guard that refuses to configure the firmware with any cmake outside `toolchain/`, after the 2026-11-01 MSYS2 PATH incident.
+
+## 2026-11-11
+
+Recorded a 257-line session from the model-rocket ground station using the GUI's Rocket Telemetry tab.
+
+## 2026-11-02
+
+Documented the byte-transparent serial rule: every port opens through `open_port()`, because a flag that rewrites bytes corrupts binary frames in a way that looks exactly like a weak radio link.
+
+## 2026-11-01
+
+Made `/TRACKS/*.TRK` the only venue source, deleting the compiled table, `TRACKS.TXT` and `TRACK.DAT` and 39.8 kB of flash. Grouped the SD card into `/TRACKS`, `/CONFIG` and `/LOGS` with reads falling back to the root. Raised the README cap from 400 to 1000 words. MSYS2 installed itself onto the machine PATH and silently took over the cmake used for the build.
+
+## 2026-10-21
+
+Documented how dated source snapshots are taken in `backup/`: a folder copy with a README, and the pinned commits of the three vendored clones.
+
+## 2026-10-20
+
+Fixed the 6-state filter dead-reckoning kilometres while parked (4,115 m of error on TLM019): one gate counter was shared by three measurements and there was no zero-speed update. Ported the zero-speed update to the car using a fix-displacement stillness test. The Live tab now shows one lap against the reference. Took the venues/Track Editor/ZUPT snapshot.
+
+## 2026-10-19
+
+Found the Estimator tab was measuring its own frame, not the filter: the no-fix sentinel skewed the origin 5.92 m. Fixed it. Added offline satellite tiles saved per venue from the Track Editor. Found the suite guard missed 34 patch scripts.
+
+## 2026-10-18
+
+Built the Track Editor's centreline tools: trace a venue from nothing, drag control points and tangents, or delete a bad one.
+
+## 2026-10-17
+
+Changed lap timing to layers: receiver first, fused estimate second, recovering after a failure. Added four new venues from OpenStreetMap, and began a venue per file on the card.
+
+## 2026-10-16
+
+A patch script was wrongly added to a regression suite and ran six times, growing the sketch from 269,674 to 319,014 bytes while printing PASS. Recovered, and recorded the rule that patch scripts are not tests. Added lap distance from the line and an interpolated delta.
+
+## 2026-10-15
+
+Added startup orientation and bias calibration (`boot_cal.py`). Measured the mount at about 60 degrees and found the car's first motion on TLM019 was in reverse. This fixed a fused speed that had reached 24,611 mph.
+
+## 2026-10-13
+
+Documented the start/finish line: `headingDeg` is the direction of travel, and past 90 degrees of error it fails silently. Chuckwalla had shipped 97 degrees out. The Track Editor now seeds the line from a log and verifies it.
+
+## 2026-10-06
+
+Introduced one display-unit table applied at draw time, so mph, degrees and g no longer share an axis in different units. Took the fused calibration/sectors/units snapshot.
+
+## 2026-10-02
+
+Built binary on-change telemetry (4.4x less bandwidth measured), per-frame sequence and CRC, and SD-backed backfill of missed frames. First PyInstaller build of the GUI (247 MB); asked not to rebuild it unprompted.
+
+## 2026-10-01
+
+Took the snapshot after lap timing, HUD and filtering. Telemetry became 23 fields, speed went to mph everywhere, and NMEA sentences with bad checksums are now dropped.
+
+## 2026-09-30
+
+Custom PyQtGraph live GUI working smoothly at 40 Hz, replacing the RaceCapture route. Added the pit-wall command channel and SD download over the radio. A/B tested bossac `-R` twice: it wedges the board. Took the pre-lap-timing snapshot.
+
+## 2026-09-28
+
+Verified the Arduino working as a RaceCapture device on hardware. The app opened ports at 9600 baud, which forced the radios down from 115200 temporarily.
+
+## 2026-09-16
+
+Decided to port `tsl_daq_tlm_hud.ino` (not the older 2018 sketch) to a CMake build with the libraries vendored and no Arduino IDE.
