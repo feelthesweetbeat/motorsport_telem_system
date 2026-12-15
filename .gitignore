@@ -105,3 +105,13 @@ $RECYCLE.BIN/
 .DS_Store
 ._*
 .TemporaryItems
+
+# ---- Private: home test venue ------------------------------------------------
+# The "testbed" venue is a lap of streets near the author's home, so its track
+# centrelines, reference laps and anything derived from them carry a home
+# location. Kept on disk, never committed. Patterns match every variant:
+# testbed.json, testbed_rev.json, testbed_1c21p9.json, .preedit, .TRK, tiles.
+/gui/tracks/testbed*
+/gui/reference_laps/testbed*
+/gui/tracks/sd/TESTB*
+/gui/tiles/testbed*

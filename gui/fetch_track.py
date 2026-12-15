@@ -8,7 +8,7 @@ with internet, once per venue.
   python fetch_track.py --raceway --name chuckwalla --lat 33.75360 --lon -115.31860
 
   # a made-up circuit around public roads, for bench testing
-  python fetch_track.py --roads --name testbed --lat 34.236133 --lon -118.251278 --target-km 1.6
+  python fetch_track.py --roads --name testbed --lat 36.58630 --lon -121.75678 --target-km 1.6
 
 Why a reference curve rather than measured truth: lap deltas compare
 time-at-distance between two laps projected onto the SAME curve, so any error in

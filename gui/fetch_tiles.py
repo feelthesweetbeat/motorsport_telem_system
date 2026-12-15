@@ -44,9 +44,9 @@ PRESETS = {
     # probed tile by tile - not a preference. Above it the server answers HTTP
     # 200 with a flat grey square (see PLACEHOLDER_SHA256), so asking for more
     # does not fail, it fills the cache with squares that look like coverage.
-    # Chuckwalla is in the desert and stops two levels below the testbed.
+    # Chuckwalla is in the desert and stops below the urban venues.
     "chuckwalla": (33.75360, -115.31860, 3.0, 19),
-    "testbed": (34.23655, -118.25085, 1.0, 20),
+    "laguna_seca": (36.58630, -121.75678, 1.0, 19),
 }
 
 # The one image the service returns where it has no imagery: 256x256 of flat

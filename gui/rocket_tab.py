@@ -48,8 +48,8 @@ def _nmea(value, is_lat):
 
     The recorded file is read back by telemetry_gui.parse_line, whose latitude
     and longitude columns are "nmea" kind and go through nmea_to_degrees.
-    Writing plain decimal degrees there would be silently wrong: 34.236 would
-    come back as 34 degrees 14.16 minutes, a third of a degree out.
+    Writing plain decimal degrees there would be silently wrong: 36.586 would
+    come back as 0 degrees 36.586 minutes (0.61 degrees), about 36 degrees out.
     """
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return ""
