@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # CMake toolchain file for Arduino Due (SAM3X8E, Cortex-M3), cross-compiling
 # with the vendored ARM GNU Toolchain (arm-none-eabi-gcc) under toolchain/.
 # No Arduino IDE involved.

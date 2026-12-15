@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Turntable calibration: the full gyro 3x3, plus the accelerometer cross terms.
 
 A record deck spins at an exactly known rate, which makes it a rate table. That

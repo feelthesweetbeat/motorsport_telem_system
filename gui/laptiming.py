@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Arc-length lap timing: position -> distance-into-lap -> lap and sector times.
 
 The reference curve comes from fetch_track.py (tracks/<name>.json). Every fix is

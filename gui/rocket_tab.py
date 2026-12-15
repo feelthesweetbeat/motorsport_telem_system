@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Rocket Telemetry tab: the Live Telemetry tab, minus the car, plus the rocket.
 
 This is deliberately a SUBCLASS of TelemetryWindow rather than a copy of it.

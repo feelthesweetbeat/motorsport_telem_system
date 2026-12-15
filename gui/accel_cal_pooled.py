@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Accelerometer calibration pooled over every still region in every log.
 
 `accel_cal.py` fits the six deliberately-held faces of TLM002. This pools those

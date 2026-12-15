@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Opening a serial port so that every byte arrives exactly as it was sent.
 
 The telemetry on this wire is BINARY - sync `0xA5 0x5A`, a length byte, the

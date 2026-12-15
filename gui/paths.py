@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Where the app's data lives. ONE directory, beside the code.
 
 Tracks, map tiles, reference laps and sample logs all sit under this directory,

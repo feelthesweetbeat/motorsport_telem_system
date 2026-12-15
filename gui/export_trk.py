@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Write a venue's own file for the car's SD card: gui/tracks/*.json -> *.TRK
 
     python gui/export_trk.py                     # every track, to gui/tracks/sd

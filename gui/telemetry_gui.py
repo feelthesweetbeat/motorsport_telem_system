@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Live telemetry plotter for the tsl_daq CSV stream.
 
 Reads the '$'-prefixed comma-separated telemetry lines the firmware emits and

@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Outlier filtering for telemetry logs, parameterised and reportable.
 
 Built against a real testbed session (TLM004_testbed_track.CSV), whose problems

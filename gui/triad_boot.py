@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Estimate the mounting triad (forward / left / up) from a log, as the car can.
 
 The unit gets remounted between sessions, so a triad uploaded once is wrong the

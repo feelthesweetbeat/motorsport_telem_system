@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Cut a turntable log into the still and spinning segments `turntable.py` wants.
 
 One continuous recording per orientation (or several orientations in one file,

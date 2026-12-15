@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """One place that decides what unit every channel is displayed in.
 
 The GUI used to show whatever unit each channel happened to be stored in, which

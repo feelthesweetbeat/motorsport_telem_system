@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Start/finish line geometry, shared by the .TRK exporter and the editor.
 
 This is what is left of gen_track_tables.py. That script generated

@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Turn a turntable fit into the CAL lines the car wants, with the honest split.
 
 Not everything a 12-parameter fit returns is supported by the data. This decides

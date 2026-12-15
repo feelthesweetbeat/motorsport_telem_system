@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """IMU/GPS fusion for lap timing: calibration plus a 6-state EKF.
 
 This is the reference implementation. It runs in the GUI over recorded logs and

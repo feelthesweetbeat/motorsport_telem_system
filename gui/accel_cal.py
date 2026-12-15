@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Six-position accelerometer calibration from a hand-held log.
 
 Gravity was placed along plus and minus each axis. Two independent estimators

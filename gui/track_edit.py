@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Track Editor: make, correct, verify and upload a venue.
 
 WHY THIS TAB EXISTS. A track in this system is two things: a start/finish line

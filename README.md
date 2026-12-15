@@ -12,6 +12,7 @@ against a stored centreline, and drives a transparent-OLED driver HUD.
 | [estimator.md](estimator.md) | The engineering record (~41k words). Frames, sign conventions, state vectors, calibration, lap timing, and the card layout, with every measurement behind them. If you change a frame, change it here first. |
 | [hardware-reference.md](hardware-reference.md) | Every physical part: fitted, on order, ruled out. Pin map, radio and antenna specs, the LPX 900 pinout, and bench gotchas. |
 | [toolchain.md](toolchain.md) | The pinned build tools with versions and SHA-256s, how to restore `toolchain/` on a fresh clone, the commit each submodule is pinned to, and why a wrong `cmake` is refused. |
+| [NOTICE.md](NOTICE.md) | The licence statement and a table of every third-party component's licence, plus data attribution. The licence text is in [LICENSE](LICENSE). |
 | [backup/\*/README.md](backup/) | Dated source snapshots ([2026-09-30](backup/2026-09-30_1515_pre-laptiming/README.md), [2026-10-01](backup/2026-10-01_2342_laptiming-hud-filters/README.md), [2026-10-20](backup/2026-10-20_2331_venues-trackedit-zupt/README.md)). Only the READMEs are tracked; they record what was verified at each point. |
 
 ## Hardware
@@ -101,3 +102,11 @@ cmake is accepted, because when a substitute once came in from the machine
 **Never pass `-R` to bossac**: it wedges this board while the flash log still
 says "Verify successful". Reset once after flashing. A flash is confirmed by the
 boot banner on the programming port, never by the flash log.
+
+## License
+
+GPL-3.0-or-later; see [LICENSE](LICENSE). The firmware links the GPL-3.0 `SD`
+library and the LGPL Arduino core, which is why. Third-party licences are listed
+in [NOTICE.md](NOTICE.md).
+
+By T. S. Lui, developed with the help of Claude Code.

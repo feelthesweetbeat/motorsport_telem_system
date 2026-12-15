@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # Build the tsl_daq GUI into a distributable folder.
 #
 #   powershell -ExecutionPolicy Bypass -File build_exe.ps1

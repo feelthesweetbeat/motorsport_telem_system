@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Pre-download satellite tiles for a trip with no internet.
 
 The GUI fetches tiles by itself whenever there IS a connection and caches them

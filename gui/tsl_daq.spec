@@ -1,4 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """PyInstaller build for the tsl_daq telemetry GUI.
 
 onedir, not onefile. onefile would re-extract the whole payload - including

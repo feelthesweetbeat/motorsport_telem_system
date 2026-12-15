@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Pull a file off the car's SD card, with every block CRC-checked.
 
 Telemetry is suppressed by the firmware for the duration of a transfer, so the

@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Estimator setup: measure the car's calibration from a log, then upload it.
 
 The division of labour this tab exists to serve is the one in estimator.md: the

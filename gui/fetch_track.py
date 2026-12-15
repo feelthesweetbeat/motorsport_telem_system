@@ -1,3 +1,7 @@
+# Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+# Developed with the help of Claude Code.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Build a track centreline from OpenStreetMap, for arc-length lap timing.
 
 Produces a resampled, smoothed, arc-length-indexed closed curve and caches it to
