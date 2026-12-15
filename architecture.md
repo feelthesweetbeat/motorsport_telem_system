@@ -3,7 +3,7 @@
 What the system is made of, how fast each part runs, how well each part is
 actually measured to perform, how it is wired, and where the real gaps are.
 
-Part numbers and purchasing detail are in `.claude/hardware-reference.md`.
+Part numbers and purchasing detail are in `hardware-reference.md`.
 Estimator mechanism, frame conventions and sign definitions are in
 `estimator.md` — this file does not duplicate them.
 
