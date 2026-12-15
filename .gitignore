@@ -1,0 +1,107 @@
+# What git tracks here: the firmware sketch, the GUI source, the CMake/PowerShell
+# build definitions, the vendored library source, the docs, and the authored
+# venue/reference-lap data. Everything below is either a build product, a
+# downloaded dependency, a fetched cache, or a bulk capture - about 4.1 GB of a
+# 4.2 GB tree, none of which carries information the tree does not already hold.
+#
+# The rule applied: if deleting it loses nothing you cannot regenerate or
+# re-download, it is ignored.
+
+# ---- Build output -----------------------------------------------------------
+# Two CMake build trees. build/ is the live one driven by build.ps1; build_diag/
+# is an older diagnostic tree. Both hold .bin/.elf/.map plus a CMakeCache.txt
+# that embeds absolute paths from this machine, so committing either would make
+# a clone configure against directories it does not have.
+/build/
+/build_diag/
+
+# Firmware artefacts wherever they land, including a hand-copied .bin next to
+# the sketch. These are outputs of the sketch and the pinned toolchain; the pair
+# reproduces them byte for byte (verified 2026-12-09, md5 5df98929...).
+*.bin
+*.elf
+*.map
+*.hex
+*.o
+*.a
+*.d
+*.su
+
+# ---- Toolchain (2.4 GB) -----------------------------------------------------
+# Pinned ARM GCC 13.2.Rel1, CMake 4.4.3, Ninja and bossac. This is NOT optional
+# for a build - only the cmake under toolchain/ may configure this project - but
+# it cannot live in git: toolchain/arm-gnu-toolchain.zip alone is 348 MB and
+# GitHub rejects any single file over 100 MB.
+#
+# A clone therefore needs the toolchain restored before it can build. The
+# versions above are the pin; keep them recorded in README.md, because nothing
+# in the tree downloads them automatically.
+/toolchain/
+
+# ---- Python ----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# ---- GUI packaging (396 MB) -------------------------------------------------
+# PyInstaller's scratch and output trees, plus the distributable zip. Rebuilt by
+# gui/build_exe.ps1 from gui/tsl_daq.spec, both of which ARE tracked.
+/gui/build/
+/gui/dist/
+/gui/*.zip
+
+# ---- Map tiles (219 MB) -----------------------------------------------------
+# Raster tiles fetched per venue by gui/fetch_tiles.py, ~14 kB each. A pure
+# cache of someone else's tile server: re-fetchable, and large enough that it
+# would dominate every clone.
+/gui/tiles/
+
+# ---- Bulk captures (1.0 GB) -------------------------------------------------
+# Recorded telemetry. Session data, not source - and the single largest
+# directory in the tree.
+/gui/sample_logs/
+/gui/rocket_*.csv
+
+# ---- Generated venue files --------------------------------------------------
+# The .TRK files the car reads are compiled from the .json masters in
+# gui/tracks/ by gui/export_trk.py, which is why the two writers were made to
+# agree byte for byte. The .json is the source; these are its object code.
+# (Small enough to track if you would rather diff what goes on the card -
+# delete this rule if so.)
+/gui/tracks/sd/
+
+# Track-editor undo copies and soft-delete tombstones, not authored state.
+*.preedit
+*.deleted
+
+# ---- Pre-git source snapshots (13 MB) ---------------------------------------
+# backup/ is the dated-folder mechanism git now replaces: four full copies of
+# the tree at past milestones, which as commits would be four duplicates of
+# files already in history.
+#
+# Their README.md files are KEPT, deliberately. backup/2026-10-20_.../README.md
+# lines 145-150 are the only record anywhere in this tree of the three vendored
+# clones' pinned commits - lose that and third_party/ is unreproducible.
+/backup/**
+!/backup/**/
+!/backup/**/README.md
+
+# ---- Editor / machine-local --------------------------------------------------
+*.bak
+*.orig
+*.rej
+claude_session.txt
+.claude/settings.local.json
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# NAS artefacts - Z: is an SMB share
+.DS_Store
+._*
+.TemporaryItems

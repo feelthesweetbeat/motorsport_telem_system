@@ -1,0 +1,454 @@
+# DAQ / telemetry architecture
+
+What the system is made of, how fast each part runs, how well each part is
+actually measured to perform, how it is wired, and where the real gaps are.
+
+Part numbers and purchasing detail are in `.claude/hardware-reference.md`.
+Estimator mechanism, frame conventions and sign definitions are in
+`estimator.md` — this file does not duplicate them.
+
+Every performance figure here is **measured on this hardware**, not a datasheet
+value, unless marked otherwise. Where a datasheet and a measurement disagree,
+the measurement is recorded and the datasheet value is noted as wrong.
+
+Last updated 2026-11-29.
+
+---
+
+## 1. Signal chain
+
+```
+                      ┌──────────── Arduino Due (SAM3X8E, 84 MHz, 3.3 V) ───────────┐
+                      │                                                             │
+  MPU-9150 ──I2C──────┤ Wire  (20 SDA / 21 SCL)   0x68 + 0x0C      INT → D5         │
+  (gyro/accel/mag)    │                                                             │
+                      │                                                             │
+  GPS rx ────NMEA─────┤ Serial2  @115200                           1PPS → D22       │
+                      │                                                             │
+  microSD ───SPI──────┤ ICSP header (74 MISO / 75 MOSI / 76 SCK)   CS → D4          │
+                      │                                                             │
+  OLED HUD ──I2C──────┤ Wire1 (70 SDA1 / 71 SCL1)  0x30                             │
+                      │                                                             │
+  quad encoder ───────┤ QDEC: D2 CHA, D13 CHB, D3 index                             │
+                      │                                                             │
+  motor ──────────────┤ D7 PWM, D6 DIR, A0 command sense                            │
+                      │                                                             │
+                      │ Serial  @115200 ──► USB programming port ──► COM10 (diag)   │
+                      │ Serial1 @115200 ──► XBee-PRO 900 ──RF──► pit XBee ──► COM11 │
+                      │ Serial3          ──► UNUSED (ESP32 goes here)               │
+                      └─────────────────────────────────────────────────────────────┘
+                                                                        │
+                                          ┌─────────────────────────────▼───────────┐
+                                          │ Pit PC — gui/telemetry_gui.py           │
+                                          │ binary frame parse, live plots @10 fps  │
+                                          │ gap detect → SD backfill (FILL)         │
+                                          └─────────────────────────────────────────┘
+```
+
+Both radio ends use an **L-com RE905U-TM, 5 dBi omni, vertical** — car roof
+(magnetic mount) and pit.
+
+---
+
+## 2. Rates
+
+### On the car
+
+| loop / source | period | rate | what happens |
+|---|---|---|---|
+| MPU-9150 internal | — | **200 Hz** | `setRate(4)`; DLPF mode 3 = 44 Hz accel / 42 Hz gyro bandwidth |
+| GPS fixes | 50 ms | **20 Hz** | `$GPRMC` on `Serial2` |
+| `MAIN_LOOP_PERIOD` | 10 000 µs | **100 Hz** | IMU read, fusion/estimator step (Timer3) |
+| `TLM_LOOP_PERIOD` | 25 000 µs | **40 Hz** | telemetry frame **and** the SD log line (Timer2) |
+| `HUD_LOOP_PERIOD` | 100 000 µs | **10 Hz** | driver OLED (Timer4) |
+| keyframe | 1 000 ms | **1 Hz** | full-schema frame, so a late-joining ground station learns slow channels |
+| SD flush | 1 000 ms | 1 Hz | force-sync the write buffer |
+
+### On the pit PC
+
+| | value | note |
+|---|---|---|
+| `PLOT_INTERVAL_MS` | 100 ms | **10 fps redraw cap, regardless of sample rate** |
+| `MAX_POINTS` | 20 000 | ~8 min of history at 40 Hz |
+| GPU render path | 5.2 ms/frame | OpenGL + antialiasing, 6 stacked plots x 6000 samples |
+| CPU raster, AA off | 65 ms/frame | 15 fps — cannot meet the 10 fps timer |
+| CPU raster, AA on | 427 ms/frame | 2.3 fps — the pathological path |
+
+**Note the rate asymmetry.** The IMU is filtered to 42 Hz and read at 100 Hz,
+but recorded at 40 Hz. See gap 2.
+
+---
+
+## 3. Measured performance
+
+### Gyroscope (MPU-9150, DMP path)
+
+| quantity | measured | note |
+|---|---|---|
+| Scale factor | **3.4 LSB/(deg/s)** | datasheet says 131 — **wrong by 38.5x** on the DMP path |
+| Scale repeatability | 3.40, **sd 0.10** over 4 laps / 89 s | lap-integral method (a closed lap totals 360°) |
+| Cross-check | 3.32 | lateral-accel method; slope 1.023 at 3.40 |
+| Single-sample noise | **0.041 deg/s** | a 30 s hold at 40 Hz averages this to 0.078 counts (0.0006% of 200 deg/s) |
+| Bias, bench | ~(−1, −3, 7) counts | car is naturally still ~36 s at log start, enough to measure |
+| Bias, in car | (−41.9, −39.9, 97.8) counts | disagrees with the PC's figure — unresolved |
+| Bias handling | **re-measured at every stop** (ZUPT) | the filter's `b_g` state also absorbs drift; a per-stop track adds nothing (0.161 vs 0.160 m/s) |
+
+Turntable calibration accuracy, once the centripetal term is removed:
+
+| quantity | raw spin mean | **centripetal removed** | truth |
+|---|---|---|---|
+| scale error | 19.6% | **0.0070%** | — |
+| bias error | 28 counts | **0.09 counts** | — |
+| cross-axis tilts | 11.4 / 12.9 / 12.6° | **1.55 / 2.67 / 2.50°** | 1.55 / 2.67 / 2.49° |
+| residual | 85.8 counts | **0.40 counts** | — |
+
+The centripetal error is **invisible at zero radius**, which is how it passed
+the original synthetic validation. Platter speed sets the floor (quartz direct
+drive ~0.01%, belt ~0.5–1%).
+
+### Accelerometer
+
+| quantity | measured |
+|---|---|
+| Scale | **4421 LSB/g** — correct, validated twice |
+| Static check | gravity reads **1.005 g** at rest |
+| Lateral-accel vs `v·ω` slope | 0.827 (a ~17% systematic, too coarse to drive a filter state) |
+| Peak load seen | **0.39 g** lateral, **47 deg/s** yaw (testbed loop) |
+
+### Mount orientation
+
+Gravity at rest = (−215, −1502, 4177) counts → the unit sits **20° off
+vertical**, mount yaw ~5°, so yaw couples into more than one gyro axis.
+Determined at boot from the fixes (forward vs reverse), not from the
+magnetometer.
+
+### GPS
+
+| quantity | measured | note |
+|---|---|---|
+| Fix rate | **20 Hz** | |
+| Position scatter | **0.12 m median**, p95 0.24 m | about its own smoothed track |
+| Per-fix noise | **~0.1 m 1σ** | |
+| Doppler speed noise | **0.05 m/s** | |
+| Fix latency | **+0.220 s, sd 0.021** | real NMEA transmit+parse time, not a bug |
+| Parked Doppler | p50 0.00, p90 0.00, p99 **1.00**, p99.9 2.00, **max 4.40 mph** | |
+
+**This is a precision receiver, and loose sigmas are not the safe choice.**
+Setting the EKF position sigma to 5 "to be conservative" told the filter to
+trust its own propagation over a decimetre-accurate fix, and it tracked **10 m
+out**. At 0.3 it tracks to **1.3 m median**. GPS *course* is the noisy channel,
+not position.
+
+Latency is compensated: `FUSE_GPS_LAG 0.220f` in firmware, `gps_lag = 0.22` in
+`gui/fusion.py`. (`fusion_full.py` defaults it to 0.0 deliberately, for
+scoring comparability.) At 15 mph, 0.220 s is 1.5 m. Lap *durations* are immune
+because a constant lag cancels between consecutive crossings.
+
+### Data quality
+
+Both GPS and IMU carry **~4% non-Gaussian outliers** from spliced NMEA —
+heading has reached 45 345°, gyro 27 373 counts against a p99 of ~150. A Hampel
+filter at window 11 / 4σ cleans it (`gui/filters.py`).
+
+### Fusion output (lap 9, session best 133.629 s)
+
+| channel | the car | PC before | **PC after** |
+|---|---|---|---|
+| speed vs Doppler | rms 6306 m/s, r = −0.004 | rms 31.19, r 0.390 | **rms 0.233, r 0.999** |
+| lateral accel vs `v·ω` | rms 4.38, bias +0.78 | rms 3.00, bias −0.87 | **rms 1.45, bias −0.006, r 0.979** |
+
+ZUPT gate constants: `FUSE_ZUPT_MAX_MPH 1.0`, `FUSE_ZUPT_R_M 1.0`,
+`FUSE_ZUPT_HOLD_MS 1500`.
+
+**Scale factors are not estimated in flight, deliberately.** Three state sets
+were tried and cut, each announcing itself by sitting exactly on its clamp:
+pitch vs accel bias (both constants in the longitudinal channel), gyro bias vs
+gyro scale (near-degenerate while yaw rate is small), roll vs accel scale (both
+in the lateral channel). Calibration measures them; the filter does not.
+
+---
+
+## 4. Baud rates and bandwidth
+
+| port | baud | carries |
+|---|---|---|
+| `Serial` (USB → COM10) | 115200 | diagnostics only |
+| `Serial1` (radio → COM11) | **115200** = `TLM_BAUD` | telemetry + commands + SD download |
+| `Serial2` (GPS) | 115200 | NMEA in |
+| `Serial3` | — | **unused**; ESP32 Bluetooth bridge goes here |
+
+### What is actually on the wire
+
+`TLM_BINARY 1`, so **the radio carries binary on-change frames only**. The ASCII
+`$...*CRC` line goes to the SD card, which remains the complete human-readable
+record that every existing tool reads.
+
+Frame structure: `0xA5 0x5A` sync, then length, flags, `seq` (u32),
+`uptimeMs` (u32), a **64-bit change bitmap**, then only the channels whose raw
+value changed, then CRC16.
+
+| | bytes |
+|---|---|
+| Fixed overhead per frame | **22** (2 sync + 1 len + 1 flags + 4 seq + 4 uptime + 8 bitmap + 2 CRC) |
+| Schema | **47 channels**, 112 B of payload if all present |
+| **Keyframe** (1 Hz, all channels) | **134 B on the wire** |
+| **Typical on-change frame** | **65 B measured** |
+| Live load | **2 606 B/s = ~21 kb/s** at 40 Hz |
+
+For comparison, the ASCII line measures 132 B/frame on the radio and 244–245 B
+in the SD log (`TLM_MSG_LEN` caps it at 360 B — ample).
+
+> The in-code comment at `tsl_daq_tlm_hud.ino:972` still quotes 38 B/frame and
+> 1.5 kB/s. **Those figures predate the fused estimator (ch. 38–46) and lap
+> timing (ch. 31–37) channels**, which all change every frame at 40 Hz. Current
+> reality is 65 B and 2.6 kB/s, and the keyframe went 65 → 134 B.
+
+### SD download (block protocol, not a stream)
+
+Streaming loses data — the XBee has no flow control on this wiring, so its
+buffer overruns and bytes vanish mid-line. Measured: two downloads of the same
+49 kB file came back byte-different. So the receiver pulls one block and checks
+a CRC, which makes the transfer self-pacing.
+
+| `XFER_BLOCK` | result |
+|---|---|
+| 512 | 0 retries, 1 207 B/s |
+| **1024** | **0 retries, 3 508 B/s** (same MD5 as the 512 run) |
+| 2048 | **fails every time** — buffer overruns, CRC rejects every block, transfer never completes |
+
+**The transfer is latency-bound, not bandwidth-bound.** 3 508 B/s at 1024 B
+blocks is a 292 ms cycle, of which only ~52 ms is airtime at 156.25 kbps. This
+is why no radio upgrade will speed it up much — the win would be in the
+round-trip, not the RF rate.
+
+> A regression from **3 508 → 2 374 B/s** was observed and has never been
+> explained. Open.
+
+---
+
+## 5. Power
+
+> **This is the least documented part of the system.** The firmware contains no
+> voltage, current or brownout monitoring of any kind — the only analog input in
+> use is `A0`, and that is motor-command sense, not supply. There is no record
+> anywhere in the tree of how the Due is fed in the car, what regulates it, or
+> what the battery is.
+
+Known current draws:
+
+| | |
+|---|---|
+| XBee-PRO 900 | 17 dBm class; see Digi sheet |
+| XBee LPX 900 (on order) | 110 mA TX / 28 mA RX / 1.2 µA sleep, 2.1–3.6 V |
+| Due + peripherals | not measured |
+
+**To fill in:** supply topology, regulator, battery capacity, measured total
+draw, and expected run time. See gap 1 — this is the top-priority gap.
+
+---
+
+## 6. RF link and link budget
+
+### Current link
+
+| | value |
+|---|---|
+| Radio | XBee-PRO 900 (XBP09-DP), **156.25 kbps fixed** |
+| TX power | +17 dBm (50 mW) |
+| Sensitivity | −100 dBm |
+| Antennas | 5 dBi omni both ends |
+| **System gain** | **17 + 5 + 5 + 100 = 127 dB** |
+
+### With the LPX 900 on order
+
+| `BR` | TX | sens | **system gain** | vs today | net capacity (~46% eff.) | carries 40 Hz? |
+|---|---|---|---|---|---|---|
+| 250 kbps | 19 | −104 | 123 dB | −4 dB | 14.4 kB/s | yes (18% used) |
+| **110 kbps** | 19 | −108 | **137 dB** | **+10 dB** | **6.3 kB/s** | **yes (41% used)** |
+| 10 kbps | 19 | −113 | 132 dB | +5 dB | 575 B/s | **no — 4.5x over** |
+
+The 46% RF efficiency factor is derived from this system's own measurements:
+2 606 B/s of payload on a link that sustains about 9 kB/s out of 156.25 kbps raw.
+
+### Path loss and margin
+
+Free-space path loss at 915 MHz = **91.7 dB + 20·log₁₀(d in km)**.
+
+| distance | path loss | **margin today** | margin at `BR`=110k |
+|---|---|---|---|
+| 500 m | 85.7 dB | **41 dB** | 51 dB |
+| 1 km | 91.7 dB | **35 dB** | 45 dB |
+| 2 km | 97.7 dB | **29 dB** | 39 dB |
+
+**Sitting inside the circuit the car is never more than ~1 km away, so there is
+already ~35 dB of spare margin.** This is the single most important fact about
+the RF design: **the link is not range-limited.** Any dropouts observed are
+obstruction, antenna geometry or multipath, and neither a stronger radio nor a
+bigger pit antenna addresses those.
+
+### Why 10 kbps is unreachable at 40, 20 or even 10 Hz
+
+At 10 kbps the 134 B keyframe needs **107 ms of airtime** — longer than the
+100 ms window between frames at 10 Hz, and 2.1 windows at 20 Hz. It overruns
+before any telemetry is sent. Reaching 10 kbps would mean ~5 Hz telemetry
+*plus* schema surgery (drop mag, car-health, predicted/best lap; shrink the
+bitmap to 4 B once under 32 channels; drop `uptimeMs`; `seq` to 2 B → header
+22 → 12 B). Not worth 5 dB when backfill already recovers gaps.
+
+### Antenna geometry
+
+A magnetic mount radiates **above** the plane it sits on; below the roof plane
+there is a deep null formed by the car's own bodywork. **If the pit antenna is
+lower than the car's roof, the link is working into that null** — and then also
+through other cars, Armco, and catch fencing, which at λ/2 ≈ 16 cm mesh spacing
+is an effective screen. Raising the pit antenna to 4–6 m is free and worth more
+than any gain upgrade.
+
+Elevation angles with a 4 m pit mast: 0.4° at 600 m, 2.3° at 100 m, 7.6° at
+30 m. A 5 dBi omni (~40° vertical beamwidth) covers all of it easily; a 9 dBd
+collinear (~9°) would not.
+
+Across one lap, near/far distance alone swings received power by **~24 dB**
+(50 m to 800 m), so the link must close at the far point.
+
+---
+
+## 7. Gap assessment
+
+Ordered by what I would fix first. Items 1–3 are the ones I think are
+genuinely load-bearing.
+
+### 1. No supply monitoring at all — highest value, lowest cost
+
+There is no battery voltage, current, or brownout channel anywhere in the
+firmware. A sagging battery, a failing regulator or a loose terminal is
+**invisible until the log simply stops**, and then it is indistinguishable from
+a crash, a card failure or an RF dropout.
+
+`gui/rocket_tab.py` already parses a `vbat` channel for the rocket. The car has
+nothing. One analog input and a divider, into one of the eight already-reserved
+schema slots (23–30), closes this permanently. Cheapest high-value change
+available.
+
+### 2. The recorded stream is aliased relative to the IMU's filter bandwidth
+
+DLPF mode 3 passes **42 Hz**. The log and telemetry run at **40 Hz**, so Nyquist
+is **20 Hz** — content from 20–42 Hz folds back into the recorded data. The
+in-car filter is fine (it reads at 100 Hz, Nyquist 50 Hz); it is the *recorded*
+stream that is undersampled, and a car has real vibration energy in that band
+from engine and suspension.
+
+This matters beyond data hygiene: **PC-side re-analysis works from the aliased
+40 Hz log while the car's own filter worked from clean 100 Hz samples.** That is
+a plausible contributor to the known car-vs-PC estimator disagreement, and it is
+testable — decimate a 100 Hz capture to 40 Hz both with and without averaging
+and compare the fusion output.
+
+Fixes, cheapest first: `setDLPFMode(4)` (21 Hz accel / 20 Hz gyro) to match the
+log's Nyquist, or average the 100 Hz reads into each 40 Hz output. The first is
+a one-line change but costs the 100 Hz filter some bandwidth; the second is
+strictly better and slightly more work.
+
+**Stated as a hypothesis, not a proven cause.** It needs the test above.
+
+### 3. No link-quality telemetry, so dropouts cannot be diagnosed
+
+With ~35 dB of margin, any dropout is almost certainly shadowing or multipath —
+but nothing in the system records RSSI, so "the link dropped" cannot be told
+apart from "the radio was fine and the car was shadowed." `rocket_tab.py:804`
+already defines the format to copy: `!LINK,<seq>,<rssi>,<snr>,<good>,<badcrc>,<age ms>`.
+
+**Interim measure that costs nothing:** every frame carries `seq` and `lapDist`
+(ch. 32), and gap detection already knows which sequences never arrived. Plot
+lost-frame rate against `lapDist` to get a dropout map of the circuit. Clustered
+at fixed positions → obstruction. Scattered → multipath or margin. Do this
+before spending anything on RF.
+
+### 4. Single logging path, and backfill depends on it
+
+The SD card is both the complete record and the backfill source. If the card
+fails or is absent, the radio carries on-change frames only and there is **no
+recovery path at all** — FILL has nothing to read from. A RAM ring buffer was
+considered and cut (only ~20 s at 40 Hz using all free memory, and a car behind
+a hill is out for longer). Card-absent is handled gracefully (`sdReady` with
+retry), so this is a resilience gap, not a bug.
+
+### 5. No hardware watchdog or reset-cause reporting
+
+There is an application-level stall watchdog for IMU `DATA_RDY`
+(`tsl_daq_tlm_hud.ino:7194`), but the SAM3X WDT is unused and `RSTC`/`RSTTYP` is
+never read. A firmware hang is unrecoverable without a power cycle, and after
+any reset there is no record of *why*. Note the known I2C wedge (SDA held low
+after a soft reset) is only recoverable by power cycle, so a WDT would not fix
+that specific failure — but it would recover a hang, and reset-cause reporting
+would end the guessing.
+
+### 6. The magnetometer is logged and transmitted but has no consumer
+
+Channels 13–15 are read, scaled and sent at 40 Hz — **6 B/frame ≈ 240 B/s, about
+9% of the telemetry budget** — and nothing uses them. Heading comes from the GPS
+fixes via `boot_cal`'s forward-vs-reverse determination, not from the mag. Either
+wire it into the attitude solution or drop it from the radio schema. It is the
+cheapest bandwidth in the system if a lower RF rate is ever wanted.
+
+### 7. Eight car-health channels declared but not wired
+
+Channels 23–30 (throttle position, brake pressure, engine RPM, oil temp, water
+temp, oil pressure, fuel level, fuel flow) carry zeros — **16 B of keyframe
+payload, ~12% of it**. Declaring them early so channel ids never shift is the
+right call; just note the cost, and that slot 23–30 is where supply voltage
+(gap 1) should go.
+
+### 8. MPU-9150 is EOL with no second source
+
+Single IMU, no redundancy, and the scale factors are hand-calibrated **per
+unit** (3.4 LSB/deg/s is this chip's number, not the part's). A replacement
+means redoing the turntable calibration, and the part is no longer
+manufactured. Worth buying a spare now and calibrating it while the rig exists.
+
+Related: because scale factors are not estimated in flight (correctly — they
+are not separable), **a mechanical change to the mount silently invalidates
+calibration with no in-flight detection.**
+
+### 9. Known-open verification items
+
+- **ZUPT arming unverified on hardware.** `fuseZupt = 0` observed for 20 s with
+  `fuseV` reading 0.62–2.02 mph parked. Given parked Doppler p99 is 1.00 mph and
+  max 4.40, the `FUSE_ZUPT_MAX_MPH 1.0` gate sits right at the noise floor —
+  suspect it never arms. This is load-bearing: ZUPT is what re-measures gyro
+  bias at every stop.
+- **`.TRK` CRC-rejection branch never exercised.** A corrupt venue file's
+  handling is untested.
+- **SD download regression 3 508 → 2 374 B/s** never explained.
+- **Car vs PC gyro bias disagreement**: (−41.9, −39.9, 97.8) counts vs the
+  bench's ~(−1, −3, 7). Possibly related to gap 2.
+
+### 10. Ground-station performance defects
+
+- `gui/analysis.py` **never downsamples**. `setDownsampling`/`setClipToView`
+  appear only at `telemetry_gui.py:2109`, so the Lap Analysis tab draws every
+  sample of every selected channel.
+- `_enable_gpu()` returns `True` whenever `useOpenGL(True)` does not raise. The
+  bundled `opengl32sw.dll` (Mesa llvmpipe) never raises, so on software GL the
+  app believes it has a GPU and **switches antialiasing on — the 427 ms/frame
+  path**. There is no `GL_RENDERER` check anywhere in `gui/`.
+- Six stacked channels need 900 px of plot area (`analysis.py:2378` sets a
+  150 px per-row minimum), which is the binding constraint on any trackside
+  laptop choice.
+
+---
+
+## What is *not* a gap
+
+Worth recording, so these are not re-litigated:
+
+- **Link budget.** ~35 dB of margin at 1 km today. Range is not the problem.
+- **Bandwidth.** 2.6 kB/s on a link sustaining ~9 kB/s; 41% utilisation even
+  after dropping to `BR`=110 kbps. Nothing is tight.
+- **Flow control on the download path.** Absent in hardware, but the block
+  protocol makes the transfer self-pacing by construction.
+- **GPS latency.** Measured at 0.220 s and compensated in both firmware and
+  `fusion.py`.
+- **In-flight scale estimation.** Correctly omitted — the states are not
+  separable, and each failure announced itself by sitting on its clamp.
+- **`TLM_MSG_LEN` at 360 B.** SD-only, and real lines measure 244–245 B.
