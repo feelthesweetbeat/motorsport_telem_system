@@ -10,6 +10,32 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## Radio carries 25 channels at 10 Hz; backfill is binary; the SD log keeps everything at 40 Hz
+
+**2026-12-17 · Status: implemented, flashed, bench-tested**
+
+The next venue is expected to have walls that block the link for stretches, so
+the radio was slimmed to maximise backfill in the windows with line of sight.
+The owner's rule: **only change what goes over the radio; the SD card keeps
+every channel at 40 Hz.**
+
+- Live radio rate is selectable (`RATE 40/20/10/5`, the GUI's Radio rate box),
+  **default 10 Hz**, matching the plot redraw. Frames keep the tick's `seq`
+  and carry the stride in the flags.
+- Off the radio (`RADIO_DROP`): gpsTime, imuSampleUtc, altitude, raw
+  accel/gyro/mag, encoder, analogIn, car-health 23–30. They are masked, not
+  deleted from `BIN_CHANNELS`, because ids are positional. The live tab greys
+  them out.
+- Backfill replays the log as self-contained binary frames at the same stride
+  (default 10 Hz), paced by bytes. Measured 2.8 s of driving recovered per
+  second of link, against 0.25 s before.
+- The phone mirror on Serial3 gets the same 10 Hz, 25-channel frames (it is
+  still byte-identical to the radio), but not the replay.
+
+Rejected: deleting channels from the schema (breaks every stored id). Also
+rejected for now: raising the SD SPI clock to speed backfill further, because
+it changes logging itself and depends on the wiring.
+
 ## Phone display will replace the HUD — direction set, code not removed
 
 **2026-12-09 · Status: intended, not executed**
@@ -42,9 +68,24 @@ SD download blocks. The phone has its own dispatcher (`handlePhoneCommand`) so i
 can never throw a red flag, stop the logger, or interleave with a download. Only
 `SCHEMA` is accepted for now; the reply goes to the requester, not both ports.
 
+## The LPX 900 pair is fitted: 200 kb/s, unicast, 115200
+
+**2026-12-15 · Status: in force; range not yet measured at the track**
+
+Both XBee LPX 900s replaced the XBee-PRO on `Serial1`. The earlier plan said
+110 kb/s; that rate does not exist on this module (`BR` 0 = 10 kb/s, 1 =
+200 kb/s), so `BR` is 1. Serial is 115200 (`BD` 7) on both, network `ID` 2A7C,
+`PL` 4 (+19 dBm), and the pair is in **unicast** (each addressed to the other)
+so packets are acknowledged and retried; broadcast was the factory state and
+is a Radios-panel option. The radio hops on 25 channels (`MF`), not 50. The
+firmware gained `QUIET <ms>` to mute the live stream for a noise scan, and the
+Device tab gained a Radios panel that reads, scans and writes both radios (the
+car over the air, through API-mode remote AT). `BD` is display-only there,
+because changing it would cut the link used to change it.
+
 ## Replace the XBee-PRO 900 with the XBee LPX 900 at 110 kbps
 
-**By 2026-11-29 · Status: on order, not yet fitted**
+**By 2026-11-29 · Status: Superseded by "The LPX 900 pair is fitted: 200 kb/s, unicast, 115200" (2026-12-15)**
 
 Same transparent-serial role on `Serial1`, so no firmware restructuring. `BR` is
 to be 110 kbps on both ends: the only rate that carries the 40 Hz stream and

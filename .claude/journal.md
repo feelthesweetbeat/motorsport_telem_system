@@ -10,6 +10,14 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-17
+
+Slimmed the radio for walled tracks: selectable live rate (default 10 Hz), 25 of 47 channels on the radio (the rest greyed out live, all still logged at 40 Hz), and binary byte-paced backfill. Bench: 300/300 replayed frames matching live, 2.8 s of driving recovered per second against 0.25. Found backfill had been sending nothing since the lap columns were appended (wrong seq field), fixed unaligned SD reads evicting the log cache, and stopped fills overflowing the GPS ring. Renamed the Device tab's button "Connect: SD card + radios".
+
+## 2026-12-15 to 2026-12-16
+
+Fitted the LPX 900 pair (200 kb/s, unicast, 115200) and built the Device tab's Radios panel: read/configure both radios over the air and a 64-channel noise scan, with a firmware `QUIET` command. Recorded the SparkFun Venus GPS's datasheet figures and breakout pinout, corrected the antennas to RP-SMA, and removed duplicate lap channels from the live list.
+
 ## 2026-12-14
 
 Published the project. Wrote `.gitignore` (about 4.1 GB of 4.2 GB excluded), linked three vendored libraries as submodules at pinned commits, and pushed to GitHub. Purged the private testbed venue from history and swapped home coordinates for Laguna Seca in examples. Added the GPL-3.0-or-later `LICENSE`, `NOTICE.md`, author headers on 33 source files, `toolchain.md`, `CLAUDE.md`, `decisions.md` and this journal. Added the LPX 900 pinout from Digi's user guide and a full Due pin map; moved `hardware-reference.md` to the root. Confirmed the NAS name never reached GitHub.

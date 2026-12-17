@@ -193,6 +193,11 @@ class ModeDialog(QtWidgets.QDialog):
 # in when the dialog exists to warn you off a 30-hour transfer.
 XFER_RATE_BPS = 2400
 
+# The Device tab's connection serves the SD card browser AND the Radios panel
+# (read, configure, channel scan), so it is named for both.
+CONNECT_LABEL = "Connect: SD card + radios"
+DISCONNECT_LABEL = "Disconnect: SD card + radios"
+
 # One text reply from the car, found ANYWHERE in the byte stream.
 #
 # Binary telemetry frames share this wire and a frame payload may contain any
@@ -232,6 +237,9 @@ class SdWorker(QtCore.QThread):
     result = QtCore.Signal(str, bool, str)  # command, ok, message
     status = QtCore.Signal(str)
     progress = QtCore.Signal(int, int, float)   # done, total, bytes/s
+    # A ("CALL", kind, fn) job: fn(ser) ran on this thread; result or exception.
+    # How the Radios panel (radio_panel.py) borrows this connection.
+    called = QtCore.Signal(str, object)
 
     def __init__(self, port, baud=115200, parent=None):
         super().__init__(parent)
@@ -267,6 +275,15 @@ class SdWorker(QtCore.QThread):
             while self._running:
                 with QtCore.QMutexLocker(self._lock):
                     cmd = self._queue.pop(0) if self._queue else None
+                if isinstance(cmd, tuple) and cmd and cmd[0] == "CALL":
+                    try:
+                        out = cmd[2](ser)
+                    except serial.SerialException:
+                        raise
+                    except Exception as exc:    # reported, not fatal
+                        out = exc
+                    self.called.emit(cmd[1], out)
+                    continue
                 if isinstance(cmd, tuple):
                     self._download(ser, *cmd)
                     continue
@@ -494,10 +511,12 @@ class SdBrowser(QtWidgets.QWidget):
         self.baud_combo.setCurrentText("115200")
         rescan = QtWidgets.QPushButton("Rescan")
         rescan.clicked.connect(self._scan_ports)
-        self.connect_btn = QtWidgets.QPushButton("Connect file access")
+        self.connect_btn = QtWidgets.QPushButton(CONNECT_LABEL)
         self.connect_btn.setToolTip(
-            "Browse and manage the SD card. Pauses nothing on the car, but "
-            "needs the port to itself, so telemetry must be disconnected.")
+            "Browse and manage the SD card, and read, configure and scan the "
+            "car and pit radios (the Radios panel). Pauses nothing on the "
+            "car, but needs the port to itself, so live telemetry must be "
+            "disconnected.")
         self.connect_btn.clicked.connect(self._toggle)
         top.addWidget(QtWidgets.QLabel("Port"))
         top.addWidget(self.port_combo)
@@ -581,22 +600,23 @@ class SdBrowser(QtWidgets.QWidget):
     def live_guard(self):
         """Veto reason for the live tab, or None. Installed as its port_guard."""
         if self.worker and self.worker.isRunning():
-            return "file access is using the port - disconnect it on Device"
+            return ("the Device tab (SD card + radios) is using the port - "
+                    "disconnect it there")
         return None
 
     def _sync_conn(self):
         """Reflect what is connected here, and stay out of the live tab's way."""
         live_on = bool(self.live is not None and self.live.is_connected())
         file_on = bool(self.worker and self.worker.isRunning())
-        self.connect_btn.setText("Disconnect file access" if file_on
-                                 else "Connect file access")
+        self.connect_btn.setText(DISCONNECT_LABEL if file_on
+                                 else CONNECT_LABEL)
         self.connect_btn.setEnabled(not live_on)
         if live_on:
             self.conn_label.setText(
                 "live telemetry is using the port - disconnect it on the "
                 "Live Telemetry tab")
         elif file_on:
-            self.conn_label.setText("file access on %s" % self._port())
+            self.conn_label.setText("SD card + radios on %s" % self._port())
         else:
             self.conn_label.setText("not connected")
 
@@ -2790,7 +2810,16 @@ class AnalysisWindow(QtWidgets.QMainWindow):
         from rocket_tab import RocketTelemetryWindow
         self.rocket = RocketTelemetryWindow()
         tabs.addTab(self.live, "Live Telemetry")
-        tabs.addTab(self.browser, "Device")
+        # The Device tab: card files on the left, the two radios on the right,
+        # both through the one file-access connection.
+        from radio_panel import RadioPanel
+        self.radios = RadioPanel(self.browser)
+        device = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        device.addWidget(self.browser)
+        device.addWidget(self.radios)
+        device.setStretchFactor(0, 1)
+        device.setStretchFactor(1, 1)
+        tabs.addTab(device, "Device")
         tabs.addTab(self.analysis, "Lap Analysis")
         tabs.addTab(self.tracks, "Track Editor")
         tabs.addTab(self.estimator, "Estimator Setup")

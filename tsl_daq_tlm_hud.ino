@@ -386,6 +386,29 @@ void readGpsSerial() {
 // transfer: the log lines are themselves '$' CSV records, so interleaving them
 // with live telemetry would be ambiguous at the far end.
 bool tlmPaused = false;
+// Radio-only mute for a noise scan; see the QUIET command. 0 = not muted.
+#define RADIO_QUIET_MAX_MS 15000UL
+static uint32_t radioQuietUntilMs = 0;
+static bool radioQuiet() {
+  if (!radioQuietUntilMs) return false;
+  if ((int32_t)(millis() - radioQuietUntilMs) >= 0) radioQuietUntilMs = 0;
+  return radioQuietUntilMs != 0;
+}
+
+// Live radio rate, as a stride over the 40 Hz telemetry tick: a frame goes on
+// the radio when tlmSeq is a multiple of radioStride. The SD log is untouched
+// and keeps every tick. 10 Hz by default, which is the ground station's redraw
+// rate anyway, and it leaves most of the link to backfill - the point being a
+// track with walls, where the car is out of sight for stretches and the gaps
+// have to be recovered in the short windows it is in sight. "RATE <hz>" picks
+// 40, 20, 10 or 5; RAM only, so a reboot comes back at 10.
+//
+// Each frame carries the stride in its flags' high nibble (stride - 1), so the
+// ground station knows a step of 4 in the sequence is not three lost frames.
+// Stride 1 encodes as 0, which is exactly what firmware without this sent.
+#define TLM_HZ                (1000000UL / TLM_LOOP_PERIOD)   // 40
+#define RADIO_RATE_DEFAULT_HZ 10
+static uint8_t radioStride = TLM_HZ / RADIO_RATE_DEFAULT_HZ;
 
 // Lists one directory. Directories are reported too, so the browser can walk
 // into them: "!DIR,<name>" versus "!FILE,<name>,<size>".
@@ -1008,6 +1031,7 @@ static float gpsDisciplinedUtc(uint32_t atMicros) {
 #define BIN_SYNC1 0x5A
 #define BIN_FLAG_REPLAY 0x01      // frame replayed from the log, not live
 #define BIN_FLAG_KEY    0x02      // keyframe: every channel present
+#define BIN_FLAG_STRIDE_SHIFT 4   // high nibble: radio stride - 1 (see radioStride)
 
 // Channel types. The scale is applied by the receiver: value_eng = raw / scale.
 #define CT_U8   0
@@ -1085,6 +1109,31 @@ static const BinChannel BIN_CHANNELS[] = {
 };
 #define BIN_CHANNEL_COUNT (sizeof(BIN_CHANNELS)/sizeof(BIN_CHANNELS[0]))
 
+// Which channels go on the RADIO. Everything stays in the schema (ids are
+// positional) and everything stays in the SD log; this only decides what is
+// worth airtime. Dropped: what nothing on the live tab reads, and the raw
+// sensor counts the fused channels already carry in engineering units -
+//   gpsTime, imuSampleUtc   the X axis is the frame header's uptime
+//   altitude                fusedAlt is the same GPS altitude
+//   accel/gyro X/Y/Z        fusedAcc* and fused*Rate replace them live
+//   mag X/Y/Z               nothing uses the magnetometer
+//   encoder, analogIn       bench signals, not used on track
+//   23..30 car health       not wired; only ever cost keyframe bytes
+// The ground station is told the mask in the schema (!RADIOMASK) and greys
+// these out in its channel list; the full set is in the log on the card.
+#define RADIO_BIT(i) (1ULL << (i))
+static const uint64_t RADIO_DROP =
+    RADIO_BIT(0) | RADIO_BIT(1) | RADIO_BIT(4) |
+    RADIO_BIT(7) | RADIO_BIT(8) | RADIO_BIT(9) |          // accel
+    RADIO_BIT(10) | RADIO_BIT(11) | RADIO_BIT(12) |       // gyro
+    RADIO_BIT(13) | RADIO_BIT(14) | RADIO_BIT(15) |       // mag
+    RADIO_BIT(16) | RADIO_BIT(17) |                       // encoder, analogIn
+    RADIO_BIT(23) | RADIO_BIT(24) | RADIO_BIT(25) | RADIO_BIT(26) |
+    RADIO_BIT(27) | RADIO_BIT(28) | RADIO_BIT(29) | RADIO_BIT(30);
+static const uint64_t RADIO_MASK =
+    ((BIN_CHANNEL_COUNT >= 64) ? ~0ULL : (RADIO_BIT(BIN_CHANNEL_COUNT) - 1))
+    & ~RADIO_DROP;
+
 static uint32_t binPrev[BIN_CHANNEL_COUNT];   // last transmitted raw value
 static bool     binPrevValid = false;
 static uint32_t binKeyframeMs = 0;
@@ -1115,6 +1164,14 @@ static void binSendSchemaTo(Print& p) {
     p.print(',');
     p.println(BIN_CHANNELS[i].unit);
   }
+  // Channels actually sent on the radio, as 16 hex digits (bit i = id i).
+  // Inside the schema block so it arrives with the table it describes; a
+  // ground station that does not know the line ignores it.
+  char hex[17];
+  snprintf(hex, sizeof(hex), "%08lX%08lX", (unsigned long)(RADIO_MASK >> 32),
+           (unsigned long)(RADIO_MASK & 0xFFFFFFFFULL));
+  p.print(F("!RADIOMASK,"));
+  p.println(hex);
   p.println(F("!ENDSCHEMA"));
 }
 
@@ -1145,25 +1202,11 @@ static inline void binWriteWire(Print& p, const uint8_t* b, uint16_t n,
   p.write((uint8_t)(c >> 8));
 }
 
-static void binSendFrame(const uint32_t* raw, uint32_t seq, uint32_t uptimeMs,
-                         uint8_t flags) {
-  static uint8_t buf[256];
+// Body of one frame (length byte .. last payload byte) for the channels in
+// `bitmap`. Shared by the live sender and backfill, so the two cannot drift.
+static uint16_t binEncode(uint8_t* buf, const uint32_t* raw, uint64_t bitmap,
+                          uint32_t seq, uint32_t uptimeMs, uint8_t flags) {
   uint16_t n = 0;
-
-  bool keyframe = (!binPrevValid) || (millis() - binKeyframeMs >= 1000);
-  if (keyframe) {
-    binKeyframeMs = millis();
-    flags |= BIN_FLAG_KEY;
-  }
-
-  // 64-bit bitmap. 32 was already 31/32 full before lap timing added five more
-  // channels, and the car-health list is still to be wired - running out would
-  // mean a protocol change at the worst possible moment.
-  uint64_t bitmap = 0;
-  for (uint8_t i = 0; i < BIN_CHANNEL_COUNT && i < 64; i++) {
-    if (keyframe || raw[i] != binPrev[i]) bitmap |= (1ULL << i);
-  }
-
   buf[n++] = 0;                     // length, filled in below
   buf[n++] = flags;
   binPut(buf, &n, CT_U32, seq);
@@ -1171,14 +1214,38 @@ static void binSendFrame(const uint32_t* raw, uint32_t seq, uint32_t uptimeMs,
   binPut(buf, &n, CT_U32, (uint32_t)(bitmap & 0xFFFFFFFFULL));
   binPut(buf, &n, CT_U32, (uint32_t)(bitmap >> 32));
   for (uint8_t i = 0; i < BIN_CHANNEL_COUNT && i < 64; i++) {
-    if (bitmap & (1ULL << i)) {
-      binPut(buf, &n, BIN_CHANNELS[i].type, raw[i]);
-      binPrev[i] = raw[i];
-    }
+    if (bitmap & (1ULL << i)) binPut(buf, &n, BIN_CHANNELS[i].type, raw[i]);
+  }
+  buf[0] = (uint8_t)(n - 1);        // payload length, excluding the length byte
+  return n;
+}
+
+static void binSendFrame(const uint32_t* raw, uint32_t seq, uint32_t uptimeMs,
+                         uint8_t flags) {
+  static uint8_t buf[256];
+
+  bool keyframe = (!binPrevValid) || (millis() - binKeyframeMs >= 1000);
+  if (keyframe) {
+    binKeyframeMs = millis();
+    flags |= BIN_FLAG_KEY;
+  }
+  flags |= (uint8_t)((radioStride - 1) << BIN_FLAG_STRIDE_SHIFT);
+
+  // 64-bit bitmap. 32 was already 31/32 full before lap timing added five more
+  // channels, and the car-health list is still to be wired - running out would
+  // mean a protocol change at the worst possible moment. Only radio channels:
+  // a "keyframe" is every channel the radio carries, not every one logged.
+  uint64_t bitmap = 0;
+  for (uint8_t i = 0; i < BIN_CHANNEL_COUNT && i < 64; i++) {
+    if (keyframe || raw[i] != binPrev[i]) bitmap |= (1ULL << i);
+  }
+  bitmap &= RADIO_MASK;
+  for (uint8_t i = 0; i < BIN_CHANNEL_COUNT && i < 64; i++) {
+    if (bitmap & (1ULL << i)) binPrev[i] = raw[i];
   }
   binPrevValid = true;
-  buf[0] = (uint8_t)(n - 1);        // payload length, excluding the length byte
 
+  uint16_t n = binEncode(buf, raw, bitmap, seq, uptimeMs, flags);
   uint16_t c = crc16(buf, n);
   binWriteWire(Serial1, buf, n, c);
 #if TLM_MIRROR3
@@ -1208,7 +1275,28 @@ static void binSendFrame(const uint32_t* raw, uint32_t seq, uint32_t uptimeMs,
 // fell from 40 Hz to 33 Hz - i.e. catching up was itself dropping frames and
 // manufacturing new gaps. Send one frame every Nth tick instead, so live always
 // has priority and backfill only uses what is genuinely spare.
-#define FILL_TICK_DIVISOR    4        // 40/4 = 10 stored frames per second
+//
+// That was for 245-byte ASCII lines. Backfill now re-encodes each stored line
+// as a binary frame carrying only the radio channels (~81 B), at the live
+// radio stride (every 4th line at 10 Hz), and is paced by a BYTE budget rather
+// than a line count. The link has no flow control, so the budget must stay
+// under what the radio really drains; the 9 kB/s ceiling was measured on the
+// old XBee-PRO. "FILLBPS <n>" changes it for a bench measurement.
+//
+// Measured 2026-12-17 on the LPX: ~28 frames/s (2.8 s of 10 Hz driving per
+// second, 0.25 s before) at any budget from 5000 to 11000, 300/300 frames
+// every time. The budget does not bind: reading the card does, about 1.4 ms
+// per 245-byte line with the SD library at its default 4 MHz SPI clock, so
+// the 4 ms tick budget below sets the pace. That budget also yields to the
+// GPS (see fillService), which is why it cannot simply be raised.
+#define FILL_TICK_DIVISOR    4        // ASCII fallback (TLM_BINARY 0) only
+#define FILL_BPS_DEFAULT  5000        // backfill bytes per second on the radio
+#define FILL_BPS_MIN       500
+#define FILL_BPS_MAX     11000        // 115200 baud is 11.5 kB/s, live included
+// Card time per tick. Reading the log is the other cost: at a stride of 4,
+// four 245-byte lines are read per frame sent.
+#define FILL_TICK_BUDGET_US 4000
+static uint16_t fillBps = FILL_BPS_DEFAULT;
 
 // Byte offset AND sequence number of each indexed frame.
 //
@@ -1236,10 +1324,49 @@ void fillIndexReset() {
 bool     fillActive = false;
 uint32_t fillFrom = 0, fillTo = 0, fillSent = 0;
 File     fillFile;
+static uint8_t  fillStride = 1;       // send every Nth frame of the range
+// Where the time goes, printed on the USB port at the end of each fill.
+static uint32_t fillUsRead = 0, fillUsParse = 0, fillLines = 0;
+static int32_t  fillTokens = 0;       // byte budget, refilled each tick
+// Block reads: File::read() one byte at a time costs far more per byte than a
+// 512-byte copy out of the library's cache, and the stride means most of what
+// is read is skipped.
+static uint8_t  fillBuf[512];
+static uint16_t fillBufN = 0, fillBufPos = 0;
+
+// Next line of the log into `line`, without CR/LF. -1 at end of file.
+static int fillReadLine(char* line, uint16_t cap) {
+  uint16_t n = 0;
+  for (;;) {
+    if (fillBufPos >= fillBufN) {
+      int got = fillFile.read(fillBuf, sizeof(fillBuf));
+      if (got <= 0) {
+        line[n] = '\0';
+        return n ? (int)n : -1;
+      }
+      fillBufN = (uint16_t)got;
+      fillBufPos = 0;
+    }
+    char c = (char)fillBuf[fillBufPos++];
+    if (c == '\n') break;
+    if (c != '\r' && n < cap - 1) line[n++] = c;
+  }
+  line[n] = '\0';
+  return n;
+}
 
 static void fillEnd(const __FlashStringHelper* why) {
   if (fillFile) fillFile.close();
   if (fillActive) {
+    Serial.print(F("fill: "));
+    Serial.print(fillSent);
+    Serial.print(F(" sent, "));
+    Serial.print(fillLines);
+    Serial.print(F(" lines read in "));
+    Serial.print(fillUsRead);
+    Serial.print(F(" us, parse+send "));
+    Serial.print(fillUsParse);
+    Serial.println(F(" us"));
     Serial1.print(F("!FILLEND,"));
     Serial1.print(fillFrom);
     Serial1.print(',');
@@ -1252,20 +1379,35 @@ static void fillEnd(const __FlashStringHelper* why) {
   fillActive = false;
 }
 
-// Pull the sequence number out of a stored line: it is the last field before
-// the "*CRC" trailer.
+// Pull the sequence number out of a stored line: field 22 counting from the
+// date after '$' (gpsDate, gpsTime, ... numSats, seq).
+//
+// It used to be "the last field before the *CRC trailer", which was true
+// until the fused and lap columns were appended AFTER seq. From then on it
+// read bestLap as the sequence, every line looked older than any request, and
+// backfill read to the end of the log and sent nothing - silently, because
+// the GUI only ever saw a FILLEND with zero frames, or none at all.
+#define FILL_SEQ_FIELD 22
 static bool fillLineSeq(const char* line, uint32_t* out) {
-  const char* star = strrchr(line, '*');
-  if (!star) return false;
-  const char* comma = star;
-  while (comma > line && *comma != ',') comma--;
-  if (*comma != ',') return false;
-  *out = (uint32_t)strtoul(comma + 1, nullptr, 10);
-  return true;
+  if (line[0] != '$') return false;
+  const char* p = line + 1;
+  for (uint8_t k = 0; k < FILL_SEQ_FIELD; k++) {
+    p = strchr(p, ',');
+    if (!p) return false;               // pre-sequence line
+    p++;
+  }
+  char* end;
+  *out = (uint32_t)strtoul(p, &end, 10);
+  return end != p;
 }
 
-static void fillStart(uint32_t from, uint32_t to) {
+static void fillStart(uint32_t from, uint32_t to, uint8_t stride) {
   fillEnd(F("restarted"));
+  if (stride < 1 || stride > 16) stride = radioStride;
+  fillStride = stride;
+  fillBufN = fillBufPos = 0;
+  fillTokens = 0;
+  fillUsRead = fillUsParse = fillLines = 0;
   if (!sdReady || to < from) {
     Serial1.println(F("!ERR,no log to backfill from"));
     return;
@@ -1298,7 +1440,20 @@ static void fillStart(uint32_t from, uint32_t to) {
       hi = mid - 1;
     }
   }
-  fillFile.seek(fillIdxOff[i]);
+  // Seek to the 512-byte block boundary and skip the lead-in in our own
+  // buffer. SdFile::read() bypasses the library's ONE shared block cache
+  // only for a whole, block-aligned 512-byte read. An unaligned one goes
+  // through the cache, which evicts the log's half-written block: a card
+  // write now and a re-read at the next log line. Measured: 3.5 ms per line
+  // read unaligned, which capped backfill at 21 frames/s whatever the budget.
+  {
+    const uint32_t off = fillIdxOff[i];
+    fillFile.seek(off & ~511UL);
+    int got = fillFile.read(fillBuf, sizeof(fillBuf));
+    fillBufN = (got > 0) ? (uint16_t)got : 0;
+    fillBufPos = (uint16_t)(off & 511UL);
+    if (fillBufPos > fillBufN) fillBufPos = fillBufN;
+  }
 
   fillFrom = from;
   fillTo = to;
@@ -1307,14 +1462,146 @@ static void fillStart(uint32_t from, uint32_t to) {
   Serial1.print(F("!FILLSTART,"));
   Serial1.print(from);
   Serial1.print(',');
-  Serial1.println(to);
+  Serial1.print(to);
+  Serial1.print(',');
+  Serial1.println(fillStride);
 }
+
+#if TLM_BINARY
+// One stored CSV line -> the radio channels it carries, as raw integers scaled
+// exactly as the live sender scales them. Returns false for a line that fails
+// its CRC or predates the sequence column.
+//
+// SEQUENCE NUMBERS. The CSV line is written with tlmSeq BEFORE the increment
+// and the live frame is sent after it, so the live frame for a tick carries
+// the line's seq + 1. Replayed frames use that same +1 numbering, so a
+// replayed frame fills exactly the hole the ground station saw. (The old
+// ASCII replay sent the line's own number and filled every hole one frame
+// late.)
+//
+// raceFlag, pitRequested and pitSpeed are not in the log, so a replayed frame
+// leaves them out rather than guessing.
+static bool fillLineToRaw(char* line, uint32_t* raw, uint64_t* bitmap,
+                          uint32_t* frameSeq, uint32_t* uptimeMs) {
+  char* star = strrchr(line, '*');
+  if (!star || line[0] != '$') return false;
+  uint16_t want = (uint16_t)strtoul(star + 1, nullptr, 16);
+  if (crc16((const uint8_t*)line + 1, (uint16_t)(star - line - 1)) != want)
+    return false;
+  *star = '\0';
+
+  // Split in place. Empty fields are kept, so positions never shift.
+  char* f[48];
+  uint8_t nf = 0;
+  char* p = line + 1;
+  while (nf < 48) {
+    f[nf++] = p;
+    char* c = strchr(p, ',');
+    if (!c) break;
+    *c = '\0';
+    p = c + 1;
+  }
+  if (nf < 23) return false;                  // no seq column
+
+  *frameSeq = (uint32_t)strtoul(f[22], nullptr, 10) + 1;
+  *uptimeMs = (uint32_t)(strtod(f[3], nullptr) * 1000.0 + 0.5);
+  uint64_t have = 0;
+  #define FILL_SET(id, v) do { raw[id] = (uint32_t)(v); have |= RADIO_BIT(id); } while (0)
+
+  // Raw lat/lon are NMEA DDMM.mmmm with the hemisphere letter appended.
+  size_t la = strlen(f[4]), lo = strlen(f[5]);
+  if (la > 1) FILL_SET(2, (int32_t)(gpsNmeaToDegrees(f[4], f[4] + la - 1) * 10000000.0));
+  if (lo > 1) FILL_SET(3, (int32_t)(gpsNmeaToDegrees(f[5], f[5] + lo - 1) * 10000000.0));
+  FILL_SET(5, (uint16_t)(strtod(f[7], nullptr) * 100.0));
+  FILL_SET(6, (uint16_t)(strtod(f[8], nullptr) * 10.0));
+  FILL_SET(18, (uint8_t)strtoul(f[20], nullptr, 10));
+  FILL_SET(19, (uint8_t)strtoul(f[21], nullptr, 10));
+  if (nf >= 32) {                              // fused channels
+    FILL_SET(38, (int32_t)(strtod(f[23], nullptr) * 10000000.0));
+    FILL_SET(39, (int32_t)(strtod(f[24], nullptr) * 10000000.0));
+    FILL_SET(40, (int16_t)lrint(strtod(f[25], nullptr) * 10.0));
+    double sp = strtod(f[26], nullptr);
+    FILL_SET(41, (uint16_t)(sp < 0.0 ? 0 : sp * 100.0));
+    FILL_SET(42, (int16_t)lrint(strtod(f[27], nullptr) * 500.0));
+    FILL_SET(43, (int16_t)lrint(strtod(f[28], nullptr) * 500.0));
+    FILL_SET(44, (int16_t)lrint(strtod(f[29], nullptr) * 50.0));
+    FILL_SET(45, (int16_t)lrint(strtod(f[30], nullptr) * 50.0));
+    FILL_SET(46, (int16_t)lrint(strtod(f[31], nullptr) * 50.0));
+  }
+  if (nf >= 39) {                              // lap timing
+    FILL_SET(20, (uint16_t)strtoul(f[32], nullptr, 10));
+    long t = strtol(f[33], nullptr, 10);
+    FILL_SET(31, (t < 0) ? 255 : (uint8_t)t);
+    FILL_SET(32, (uint32_t)(strtod(f[34], nullptr) * 10.0));
+    FILL_SET(33, (uint32_t)lrint(strtod(f[35], nullptr) * 1000.0));
+    FILL_SET(34, (int32_t)lrint(strtod(f[36], nullptr) * 1000.0));
+    FILL_SET(35, (uint32_t)lrint(strtod(f[37], nullptr) * 1000.0));
+    FILL_SET(36, (uint32_t)lrint(strtod(f[38], nullptr) * 1000.0));
+  }
+  #undef FILL_SET
+  *bitmap = have & RADIO_MASK;
+  return true;
+}
+#endif
 
 // Called once per telemetry tick. Sends a bounded number of stored frames so
 // the live stream keeps its bandwidth - catching up must never cost us the
 // present.
 static void fillService() {
   if (!fillActive || !fillFile) return;
+#if TLM_BINARY
+  // Paced by bytes: each tick adds this tick's share of fillBps, and frames go
+  // out while there is budget for one. Capped at two ticks' worth so a pause
+  // (a radio QUIET, a slow card) does not bank a burst the radio cannot take.
+  const int32_t perTick = (int32_t)(fillBps / TLM_HZ);
+  fillTokens += perTick;
+  if (fillTokens > 2 * perTick) fillTokens = 2 * perTick;
+  if (tlmPaused || radioQuiet()) return;
+  const uint32_t t0 = micros();
+  static char line[TLM_MSG_LEN];
+  static uint8_t buf[256];
+  while (fillTokens > 0 && (uint32_t)(micros() - t0) < FILL_TICK_BUDGET_US) {
+    // The GPS comes first. Its ring is 128 B (11 ms at 115200) and the
+    // receiver stops draining while a sentence waits to be parsed, so a
+    // GGA+RMC burst landing during a long fill tick overflowed it: measured
+    // nmeaBad +38 in 11 s of backfill against +1 without. Drain between
+    // lines, and give the loop back once the ring is half full.
+    readGpsSerial();
+    if (Serial2.available() > SERIAL_BUFFER_SIZE / 2) break;
+    const uint32_t tr = micros();
+    int n = fillReadLine(line, sizeof(line));
+    fillUsRead += micros() - tr;
+    fillLines++;
+    if (n < 0) { fillEnd(F("eof")); return; }
+    if (n == 0) continue;
+
+    // Cheap pre-filter on the seq column before paying for a full parse.
+    uint32_t lineSeq;
+    if (!fillLineSeq(line, &lineSeq)) continue;   // pre-sequence line, skip
+    const uint32_t seq = lineSeq + 1;             // the live frame's number
+    if (seq < fillFrom) continue;
+    if (seq > fillTo) { fillEnd(F("done")); return; }
+    if (seq % fillStride) continue;               // decimated like live
+
+    const uint32_t tp = micros();
+    uint32_t raw[BIN_CHANNEL_COUNT];
+    memset(raw, 0, sizeof(raw));
+    uint64_t bitmap;
+    uint32_t frameSeq, uptimeMs;
+    if (!fillLineToRaw(line, raw, &bitmap, &frameSeq, &uptimeMs)) continue;
+    // Self-contained: every channel the line has, not a change against the
+    // previous replay, so one lost frame costs one frame and nothing else.
+    const uint8_t flags = BIN_FLAG_REPLAY | BIN_FLAG_KEY |
+        (uint8_t)((fillStride - 1) << BIN_FLAG_STRIDE_SHIFT);
+    uint16_t bn = binEncode(buf, raw, bitmap, frameSeq, uptimeMs, flags);
+    // Serial1 only: the request came from the radio, not the phone.
+    binWriteWire(Serial1, buf, bn, crc16(buf, bn));
+    fillTokens -= (int32_t)bn + 4;                // + sync and CRC
+    fillSent++;
+    fillUsParse += micros() - tp;
+  }
+  return;
+#endif
   static uint8_t tick = 0;
   if (++tick < FILL_TICK_DIVISOR) return;
   tick = 0;
@@ -6500,12 +6787,40 @@ void handleSketchCommand(const char* line) {
     binSendSchemaTo(Serial1);
     return;
   }
-  // "FILL <from> <to>" re-sends stored frames in that sequence range.
+  // "FILL <from> <to> [stride]" re-sends stored frames in that sequence range,
+  // every stride'th one (default: the live radio stride).
   if (strncasecmp(line, "FILL ", 5) == 0) {
     char* end;
     uint32_t a = (uint32_t)strtoul(line + 5, &end, 10);
-    uint32_t b = (uint32_t)strtoul(end, nullptr, 10);
-    fillStart(a, b);
+    uint32_t b = (uint32_t)strtoul(end, &end, 10);
+    uint32_t s = (uint32_t)strtoul(end, nullptr, 10);
+    fillStart(a, b, (uint8_t)(s ? (s > 16 ? 16 : s) : radioStride));
+    return;
+  }
+  // "FILLBPS <n>" sets the backfill byte budget; bare "FILLBPS" reports it.
+  if (strncasecmp(line, "FILLBPS", 7) == 0) {
+    uint32_t v = (uint32_t)strtoul(line + 7, nullptr, 10);
+    if (v) fillBps = (uint16_t)(v < FILL_BPS_MIN ? FILL_BPS_MIN
+                               : v > FILL_BPS_MAX ? FILL_BPS_MAX : v);
+    Serial1.print(F("!FILLBPS,"));
+    Serial1.println(fillBps);
+    return;
+  }
+  // "RATE <hz>" sets the live radio rate: 40, 20, 10 or 5. Anything else is
+  // refused with the current rate. Bare "RATE" reports it. SD logging stays
+  // at 40 Hz whatever this says.
+  if (strncasecmp(line, "RATE", 4) == 0) {
+    uint32_t hz = (uint32_t)strtoul(line + 4, nullptr, 10);
+    if (hz) {
+      if (hz == 40 || hz == 20 || hz == 10 || hz == 5) {
+        radioStride = (uint8_t)(TLM_HZ / hz);
+        binPrevValid = false;               // next frame is a keyframe
+      } else {
+        Serial1.println(F("!ERR,RATE must be 40, 20, 10 or 5"));
+      }
+    }
+    Serial1.print(F("!RATE,"));
+    Serial1.println(TLM_HZ / radioStride);
     return;
   }
   if (strncasecmp(line, "NOFILL", 6) == 0) {
@@ -6515,6 +6830,19 @@ void handleSketchCommand(const char* line) {
   if (strncasecmp(line, "DONE", 4) == 0) {
     sdEndTransfer();
     Serial1.println(F("!DONE"));
+    return;
+  }
+  // "QUIET <ms>" mutes the live stream on the radio for up to RADIO_QUIET_MAX_MS
+  // so the ground station can measure the band's own noise: an energy-detect
+  // scan taken while the car is transmitting mostly measures the car. Logging
+  // is untouched (unlike GET, which stops it), it expires by itself, and
+  // "QUIET 0" ends it early. The reply goes out before the mute starts.
+  if (strncasecmp(line, "QUIET", 5) == 0) {
+    uint32_t ms = (uint32_t)strtoul(line + 5, nullptr, 10);
+    if (ms > RADIO_QUIET_MAX_MS) ms = RADIO_QUIET_MAX_MS;
+    radioQuietUntilMs = ms ? (millis() + ms) | 1UL : 0;  // 0 means "not muted"
+    Serial1.print(F("!QUIET,"));
+    Serial1.println(ms);
     return;
   }
   // Track selection. The car detects the venue and direction itself from the
@@ -7432,7 +7760,9 @@ void loop() {
       raw[44] = (uint32_t)(int16_t)lrintf(fusedRollRate * 50.0f);
       raw[45] = (uint32_t)(int16_t)lrintf(fusedPitchRate * 50.0f);
       raw[46] = (uint32_t)(int16_t)lrintf(fusedYawRate * 50.0f);
-      if (!tlmPaused) {
+      // Only every radioStride'th tick goes on the radio (seq stays the
+      // tick's own number, so a decimated stream still maps onto the log).
+      if (!tlmPaused && !radioQuiet() && (tlmSeq % radioStride) == 0) {
         binSendFrame(raw, tlmSeq, millis(), 0);
       }
     }

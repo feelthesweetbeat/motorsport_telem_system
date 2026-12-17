@@ -101,6 +101,20 @@ FIELDS = [
     ("lapBest", "float"),         # s, the reference lap's time
 ]
 
+# The SD log's text columns and the radio's binary channels carry the SAME four
+# lap quantities under different names. The binary names are the ones the live
+# tab, the HUD and the analysis use, so a row read from a text line is renamed
+# to them in parse_line() and the channel list shows each quantity once.
+# (lapCount, lapDist and lapElapsed already share a name in both formats.)
+LEGACY_NAMES = {"lapTrack": "trackId", "lapDeltaBest": "deltaBest",
+                "lapPredicted": "predictedLap", "lapBest": "bestLap"}
+
+
+def _unique(names):
+    """`names` without repeats, order kept."""
+    return list(dict.fromkeys(names))
+
+
 # Everything through analogIn is the original format; later additions are
 # optional. See parse_line().
 REQUIRED_FIELDS = [n for n, _k in FIELDS].index("analogIn") + 1
@@ -111,13 +125,22 @@ X_FIELD = "uptime"
 # starting point - the car clamps anything above 99 to fit a uint8_t.
 DEFAULT_PIT_SPEED_MPH = 35
 
+# The car's telemetry tick. Every tick is logged to its SD card; the radio
+# sends every Nth (the stride, carried in each frame's flags), so the live
+# rate is CAR_TICK_HZ / stride and sequence numbers step by the stride.
+CAR_TICK_HZ = 40.0
+# Radio rates the car accepts with "RATE <hz>". 10 is its boot default.
+RADIO_RATES_HZ = (40, 20, 10, 5)
+DEFAULT_RADIO_HZ = 10
+
 # Reconnect backfill limits.
 #
-# A gap is recovered at about 10 stored frames per second (the car paces
-# backfill so live telemetry keeps priority), so catching up costs roughly 4x
-# the time spent offline. 2400 frames is a minute of 40 Hz data and four
-# minutes of link to fetch it - beyond that, skip and say so.
-RESUME_MAX_BACKFILL = 2400
+# The car replays a gap from its SD log as binary frames at the live stride.
+# Measured on the bench (2026-12-17): ~28 frames/s, limited by reading the
+# card, not the radio - so at 10 Hz a second of link recovers ~2.8 s of
+# driving (the old ASCII replay managed 0.25 s). Ten minutes offline is about
+# 3.5 minutes to fetch; beyond that, skip and say so.
+RESUME_MAX_BACKFILL_S = 600.0
 # Tolerance before a falling sequence number is read as a car restart rather
 # than ordinary out-of-order arrival.
 RESUME_REBOOT_SLACK = 100
@@ -369,6 +392,7 @@ def parse_line(line: str, require_crc: bool = False, columns=None):
         raw = parts[idx].strip()
         if kind == "text" or name is None:
             continue
+        name = LEGACY_NAMES.get(name, name)
         if kind == "nmea":
             value = nmea_to_degrees(raw)
         else:
@@ -472,6 +496,7 @@ def load_log(parent, path, fields=None, columns=None):
 BIN_SYNC = b"\xA5\x5A"
 BIN_FLAG_REPLAY = 0x01
 BIN_FLAG_KEY = 0x02
+BIN_STRIDE_SHIFT = 4        # flags high nibble: radio stride - 1
 _CT_WIDTH = {0: 1, 1: 2, 2: 2, 3: 4, 4: 4}
 _CT_SIGNED = {1, 3}
 
@@ -494,9 +519,13 @@ class BinaryDecoder:
         self.state = {}
         self.have_schema = False
         self.crc_rejects = 0
+        # Channel ids the car sends on the radio (!RADIOMASK in the schema).
+        # None means the car did not say, i.e. firmware that sends them all.
+        self.radio_mask = None
 
-    def set_schema(self, channels):
+    def set_schema(self, channels, radio_mask=None):
         self.channels = channels
+        self.radio_mask = radio_mask
         self.have_schema = True
 
     def decode(self, body):
@@ -504,6 +533,11 @@ class BinaryDecoder:
         if not self.have_schema or len(body) < 18:
             return None
         flags = body[1]
+        replay = bool(flags & BIN_FLAG_REPLAY)
+        # A replayed frame is self-contained and OLD, so it is decoded on its
+        # own. Folding it into the live state would leave its stale values in
+        # every live row after it until those channels next changed.
+        state = {} if replay else self.state
         # 64-bit channel bitmap. It was 32 until the lap-timing channels took
         # the count past 31; the firmware writes it as two little-endian u32s.
         seq, uptime_ms, bitmap = struct.unpack_from("<IIQ", body, 2)
@@ -517,11 +551,12 @@ class BinaryDecoder:
             raw = int.from_bytes(body[off:off + w], "little",
                                  signed=c["type"] in _CT_SIGNED)
             off += w
-            self.state[c["name"]] = raw / c["scale"] if c["scale"] != 1.0 else float(raw)
-        row = dict(self.state)
+            state[c["name"]] = raw / c["scale"] if c["scale"] != 1.0 else float(raw)
+        row = dict(state)
         row["seq"] = float(seq)
         row["uptime"] = uptime_ms / 1000.0
-        row["_replay"] = bool(flags & BIN_FLAG_REPLAY)
+        row["_replay"] = replay
+        row["_stride"] = ((flags >> BIN_STRIDE_SHIFT) & 0x0F) + 1
         return row
 
 
@@ -553,6 +588,8 @@ class SerialReader(QtCore.QThread):
     # regardless, which left the UI reporting "streaming" with nothing
     # connected at all.
     opened = QtCore.Signal(bool)
+    # {channel name: sent on the radio?} once a schema arrives.
+    radio_channels = QtCore.Signal(dict)
 
     def __init__(self, port, baud, parent=None, resume_seq=None):
         super().__init__(parent)
@@ -572,10 +609,14 @@ class SerialReader(QtCore.QThread):
         # new baseline and the missing stretch was never noticed - backfill only
         # ever covered dropouts that happened while the link stayed open.
         self.last_seq = resume_seq
+        # (first, last, stride): only multiples of the stride in first..last
+        # were ever sent, so only those are missing.
         self.gaps = []
         self.frames_missed = 0
+        self.stride = 1              # the live stream's, from its frames
         self.decoder = BinaryDecoder()
         self._schema_tmp = []
+        self._schema_mask = None
         self._in_schema = False
         self._text = bytearray()     # ASCII interleaved between binary frames
 
@@ -668,7 +709,7 @@ class SerialReader(QtCore.QThread):
                         continue
                     row = parse_line(text)
                     if row:
-                        self._track_seq(row)
+                        self._track_seq(row, 1)
                         self.row_ready.emit(row)
                     elif not text.startswith("$"):
                         # Firmware chatter (boot log, !ACK): expected, not a
@@ -690,14 +731,29 @@ class SerialReader(QtCore.QThread):
         """Absorb the channel table as it streams in."""
         if text.startswith("!SCHEMA"):
             self._schema_tmp = []
+            self._schema_mask = None
             self._in_schema = True
             return True
         if self._in_schema:
             if text.startswith("!ENDSCHEMA"):
                 self._in_schema = False
                 if self._schema_tmp:
-                    self.decoder.set_schema(self._schema_tmp)
-                    self.status.emit("schema: %d channels" % len(self._schema_tmp))
+                    self.decoder.set_schema(self._schema_tmp, self._schema_mask)
+                    mask = self._schema_mask
+                    self.radio_channels.emit(
+                        {c["name"]: mask is None or bool(mask >> c["id"] & 1)
+                         for c in self._schema_tmp})
+                    sent = (len(self._schema_tmp) if mask is None else
+                            sum(1 for c in self._schema_tmp
+                                if mask >> c["id"] & 1))
+                    self.status.emit("schema: %d channels, %d on the radio"
+                                     % (len(self._schema_tmp), sent))
+                return True
+            if text.startswith("!RADIOMASK,"):
+                try:
+                    self._schema_mask = int(text.split(",", 1)[1], 16)
+                except ValueError:
+                    pass
                 return True
             if parse_schema_line(text, self._schema_tmp):
                 return True
@@ -746,15 +802,28 @@ class SerialReader(QtCore.QThread):
             if row is not None:
                 self.lines_seen += 1
                 if row.pop("_replay", False):
+                    row.pop("_stride", None)
                     self._resolve_gap(row)
                     self.backfill_row.emit(row)
                 else:
-                    self._track_seq(row)
+                    self.stride = row.pop("_stride", 1)
+                    self._track_seq(row, self.stride)
                     self.row_ready.emit(row)
             i = end
 
-    def _track_seq(self, row):
-        """Record which frames never arrived, from the gaps in the counter."""
+    @staticmethod
+    def _multiples(a, b, s):
+        """How many multiples of s lie in a..b."""
+        return max(0, b // s - (a - 1) // s) if b >= a else 0
+
+    def _track_seq(self, row, stride=1):
+        """Record which frames never arrived, from the gaps in the counter.
+
+        At a radio stride s only multiples of s are sent, so the frames
+        missing between prev and seq are the multiples of s strictly between
+        them. Taking the multiples rather than "seq > prev + s" also makes a
+        rate change harmless: 101 at 40 Hz then 104 at 10 Hz is no gap.
+        """
         seq = row.get("seq")
         if seq is None:
             return
@@ -768,20 +837,20 @@ class SerialReader(QtCore.QThread):
             self.status.emit("car restarted (seq %d after %d) - not backfilling"
                              % (seq, prev))
             self.gaps.clear()
+            self.frames_missed = 0
             self.last_seq = seq
             return
         if prev is not None and seq > prev + 1:
-            missing = seq - prev - 1
-            if missing > RESUME_MAX_BACKFILL:
-                # At ~10 stored frames/s a gap takes 4x its own duration to
-                # recover, so an hour offline would cost four hours of link.
+            a, b = prev + 1, seq - 1
+            missing = self._multiples(a, b, stride)
+            seconds = (b - a + 1) / CAR_TICK_HZ
+            if missing and seconds > RESUME_MAX_BACKFILL_S:
                 # Past the cap, say so rather than quietly flooding the radio.
                 self.status.emit(
-                    "gap of %d frames (%.0f s) exceeds the %d-frame backfill "
-                    "limit - skipped" % (missing, missing / 40.0,
-                                         RESUME_MAX_BACKFILL))
-            else:
-                self.gaps.append((prev + 1, seq - 1))
+                    "gap of %.0f s exceeds the %.0f s backfill limit - skipped"
+                    % (seconds, RESUME_MAX_BACKFILL_S))
+            elif missing:
+                self.gaps.append((a, b, stride))
                 self.frames_missed += missing
         if prev is None or seq > prev:
             self.last_seq = seq
@@ -793,23 +862,36 @@ class SerialReader(QtCore.QThread):
             return
         seq = int(seq)
         out = []
-        for a, b in self.gaps:
+        for a, b, s in self.gaps:
             if a <= seq <= b:
                 self.frames_missed = max(0, self.frames_missed - 1)
-                if a < seq:
-                    out.append((a, seq - 1))
-                if seq < b:
-                    out.append((seq + 1, b))
+                # Keep only the pieces that still hold a frame to ask for.
+                if self._multiples(a, seq - 1, s):
+                    out.append((a, seq - 1, s))
+                if self._multiples(seq + 1, b, s):
+                    out.append((seq + 1, b, s))
             else:
-                out.append((a, b))
+                out.append((a, b, s))
         self.gaps = out
 
-    def oldest_gap(self, max_span=400):
-        """The next range worth asking for, bounded so one request can finish."""
+    def drop_gap(self, first):
+        """Give up on the gap starting at `first`: the car cannot serve it."""
+        out = []
+        for a, b, s in self.gaps:
+            if a == first:
+                self.frames_missed = max(
+                    0, self.frames_missed - self._multiples(a, b, s))
+            else:
+                out.append((a, b, s))
+        self.gaps = out
+
+    def oldest_gap(self, max_frames=400):
+        """(first, last, stride) of the next range worth asking for, bounded
+        so one request can finish."""
         if not self.gaps:
             return None
-        a, b = self.gaps[0]
-        return a, min(b, a + max_span - 1)
+        a, b, s = self.gaps[0]
+        return a, min(b, a + max_frames * s - 1), s
 
     def link_stats(self):
         """(received, missed, loss_percent, open_gap_count)."""
@@ -837,8 +919,10 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         # Preallocated columns, not deques. Plotting slices these directly, so a
         # redraw is a zero-copy view rather than rebuilding an array per frame
         # per channel - that conversion was what made the UI crawl as data grew.
-        self.names = [name for name, kind in FIELDS if kind != "text"]
+        self.names = [LEGACY_NAMES.get(name, name) for name, kind in FIELDS
+                      if kind != "text"]
         self.names += [name for name, _unit in CAR_FIELDS]
+        self.names = _unique(self.names)
         # The PC's own lap distance and delta, from projecting GPS onto an OSM
         # centreline. The car now computes both itself and sends them under the
         # names above, so these are kept separately rather than overwriting
@@ -896,6 +980,8 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         self._last_lap_count = None
         self._fill_busy = False
         self._fill_until = 0.0
+        self._fill_last_a = None          # first frame of the last request
+        self._fill_tries = 0              # times that same request was made
         self.rows_received = 0
         self._last_rate_check = time.time()
         self._rows_at_last_check = 0
@@ -1180,6 +1266,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             self._venue_probe_done = False
             self.reader.send("VENUES\n")
             self._arm_venue_retry(4000)
+            self.reader.send("RATE\n")       # the selector shows the car's
             self.reader.send("TRACK\n")
             self.reader.send("BEST\n")
             self.reader.send("LOG\n")
@@ -1591,8 +1678,54 @@ class TelemetryWindow(QtWidgets.QMainWindow):
                   extra))
         self.statusBar().showMessage(msg, 15000)
 
+    def _rate_chosen(self, _index):
+        """Send the chosen radio rate. The car answers !RATE with what it set."""
+        hz = self.rate_combo.currentData()
+        if self.reader and self.reader.isRunning():
+            self.reader.send("RATE %d\n" % hz)
+        else:
+            self.status_bar.showMessage(
+                "not connected - the car keeps its own rate (10 Hz after a "
+                "reboot)", 5000)
+
+    def _on_radio_channels(self, on_radio):
+        """Grey out the channels the car logs but does not send on the radio.
+
+        They are still in the SD log; the Lap Analysis tab plots them from
+        there. Names the car does not list (the PC's own *Osm channels) are
+        left alone.
+        """
+        for name, (cb, colour) in self.channel_boxes.items():
+            sent = on_radio.get(name, True)
+            if sent:
+                cb.setEnabled(True)
+                cb.setStyleSheet(f"color: {colour};")
+                cb.setToolTip("")
+            else:
+                if cb.isChecked():
+                    cb.setChecked(False)
+                cb.setEnabled(False)
+                cb.setStyleSheet("color: #5a5a5a;")
+                cb.setToolTip("Logged on the car's SD card at 40 Hz but not "
+                              "sent on the radio. Open the log in Lap "
+                              "Analysis to plot it.")
+
     def _on_notice(self, text):
         """Firmware chatter. '!ACK,<cmd>,flag=<F>,pit=<0|1>' carries car state."""
+        if text.startswith("!RATE,"):
+            try:
+                hz = int(text.split(",")[1])
+            except (IndexError, ValueError):
+                return
+            if hz in RADIO_RATES_HZ:
+                self.rate_combo.setCurrentIndex(RADIO_RATES_HZ.index(hz))
+            self.status_bar.showMessage("car radio rate: %d Hz" % hz, 4000)
+            return
+        if text.startswith("!FILLEND,"):
+            # The car finished a request (or gave up on it): ask for the next
+            # gap now instead of waiting out the timeout.
+            self._fill_busy = False
+            return
         if text.startswith("!TRIAD,") or text.startswith("!TRIADSTAT,"):
             self._on_triad(text)
             return
@@ -1750,6 +1883,20 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         self.connect_btn.clicked.connect(self._toggle_connection)
         form.addRow("Port", self.port_combo)
         form.addRow("Baud", self.baud_combo)
+        # How often the car puts a frame on the radio. The SD log is 40 Hz
+        # whatever this says; a lower rate leaves the link to backfill.
+        self.rate_combo = QtWidgets.QComboBox()
+        for hz in RADIO_RATES_HZ:
+            self.rate_combo.addItem("%d Hz" % hz, hz)
+        self.rate_combo.setCurrentIndex(RADIO_RATES_HZ.index(DEFAULT_RADIO_HZ))
+        self.rate_combo.setToolTip(
+            "Live radio rate. The car logs every channel at 40 Hz to its SD "
+            "card regardless; the radio sends every 4th frame at 10 Hz, which "
+            "matches the plot redraw and leaves most of the link for "
+            "backfilling what was lost behind walls. The car starts at 10 Hz "
+            "after a reboot.")
+        self.rate_combo.activated.connect(self._rate_chosen)
+        form.addRow("Radio rate", self.rate_combo)
         form.addRow(refresh)
         form.addRow(self.connect_btn)
         self.conn_status = QtWidgets.QLabel("not connected")
@@ -1783,11 +1930,16 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         # The car's own lap channels, and the PC's parallel derivation of the
         # two it also computes. Binary-link only, so they are listed after the
         # CSV fields rather than mixed in with them.
-        plottable = [(name, kind) for name, kind in FIELDS
+        plottable = [(LEGACY_NAMES.get(name, name), kind)
+                     for name, kind in FIELDS
                      if kind != "text" and name != X_FIELD]
         plottable += [(name, "float") for name, _u in CAR_FIELDS]
         plottable += [("lapDistOsm", "float"), ("deltaBestOsm", "float")]
+        seen = set()
         for name, kind in plottable:
+            if name in seen:
+                continue                    # one checkbox per channel
+            seen.add(name)
             cb = QtWidgets.QCheckBox(un.label(name))
             cb.setChecked(name in default_on)
             colour = PALETTE[colour_idx % len(PALETTE)]
@@ -1837,8 +1989,9 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         self.backfill_cb.setChecked(True)
         self.backfill_cb.setToolTip(
             "When the link recovers, ask the car to re-send the frames that "
-            "were lost. Served from its SD log at ~10 frames/s so live "
-            "telemetry keeps priority.")
+            "were lost. Served from its SD log at the radio rate, paced so "
+            "live telemetry keeps priority; at 10 Hz a second of link "
+            "recovers about 2.8 s of driving.")
         view_form.addRow(self.backfill_cb)
         self.link_label = QtWidgets.QLabel("link: idle")
         self.link_label.setStyleSheet("color:#909090;")
@@ -2006,7 +2159,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         self.connect_btn.setText("Disconnect" if on else "Connect")
         if on:
             self.conn_status.setText("streaming on %s" % self._selected_port())
-        elif self.conn_status.text().startswith(("could not", "file access")):
+        elif self.conn_status.text().startswith(("could not", "the Device tab")):
             pass                       # keep the explanation that is showing
         else:
             self.conn_status.setText("not connected")
@@ -2037,6 +2190,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         self.reader.notice.connect(self._on_notice)
         self.reader.backfill_row.connect(self._on_backfill_row)
         self.reader.opened.connect(self._on_port_opened)
+        self.reader.radio_channels.connect(self._on_radio_channels)
         self.reader.start()
         # The car's track table, logging state and best lap, once the port is
         # up. Delayed because the reader thread has to be reading before the
@@ -2432,13 +2586,31 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         gap = self.reader.oldest_gap()
         if gap is None:
             self._fill_busy = False
+            self._fill_tries = 0
             return
-        a, b = gap
-        # ~10 frames/s on the car, plus slack before we are willing to re-ask
-        self._fill_until = now + (b - a + 1) / 10.0 + 5.0
+        a, b, s = gap
+        # A gap the car answered three times without filling is one it cannot
+        # serve - logging was off, or it is older than its index. Without this
+        # the oldest gap would be asked for forever and block every newer one.
+        if a == self._fill_last_a:
+            self._fill_tries += 1
+        else:
+            self._fill_last_a, self._fill_tries = a, 0
+        if self._fill_tries >= 3:
+            self.reader.drop_gap(a)
+            self._fill_tries = 0
+            self.status_bar.showMessage(
+                "frames from %d could not be backfilled - skipped" % a, 6000)
+            return
+        # The car answers !FILLEND when it is done, which clears _fill_busy;
+        # the timeout only covers that line being lost. 15 frames/s is half
+        # the ~28 measured, so a weak link that slows it is not cut short.
+        n = SerialReader._multiples(a, b, s)
+        self._fill_until = now + n / 15.0 + 5.0
         self._fill_busy = True
-        self.reader.send("FILL %d %d\n" % (a, b))
-        self.status_bar.showMessage("backfilling frames %d-%d" % (a, b), 4000)
+        self.reader.send("FILL %d %d %d\n" % (a, b, s))
+        self.status_bar.showMessage("backfilling %d frames from %d" % (n, a),
+                                    4000)
 
     def _delta_now(self, row, dist, uptime):
         """Seconds up or down on the reference lap, at this point on the track.
@@ -2580,8 +2752,9 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             if self.reader:
                 got, missed, loss, gaps = self.reader.link_stats()
                 self.link_label.setText(
-                    "link: %d rx, %d lost (%.2f%%), %d gap%s"
-                    % (got, missed, loss, gaps, "" if gaps == 1 else "s"))
+                    "link: %d rx, %d lost (%.2f%%), %d gap%s, radio %g Hz"
+                    % (got, missed, loss, gaps, "" if gaps == 1 else "s",
+                       CAR_TICK_HZ / max(1, self.reader.stride)))
                 skipped = self.reader.parse_failures
                 self.status_bar.showMessage(
                     f"{self.rows_received} rows   {rate:.1f} rows/s   "

@@ -5,7 +5,7 @@ order, and what has been ruled out. Measured performance figures live in
 `architecture.md`; this file is the parts list plus the wiring and bench
 gotchas that are easy to get wrong.
 
-Last updated 2026-11-29.
+Last updated 2026-12-16.
 
 ---
 
@@ -79,10 +79,75 @@ on `Wire1` instead of sharing this bus.
 | 1PPS | D22 (PB26) |
 | Fix rate | **20 Hz** (measured) |
 
-> **The model and part number appear nowhere in the tree.** This is a real
-> documentation hole: the measured performance (see `architecture.md`) says this
-> is a precision unit, and as things stand nobody can re-order it. Read the
-> label and fill this in.
+**SparkFun Venus GPS, SMA connector variant** (SparkFun GPS-11058, retired from
+SparkFun's catalogue; repo archived 2019, CC BY-SA 4.0), identified by the
+project owner. Board design:
+https://github.com/sparkfun/Venus_GPS_SMA_Connector. It carries a SkyTraq
+**Venus638FLPx-L** (internal 1.2 V LDO version; the schematic part is
+`VENUS638FLPX-L`). Datasheet: https://cdn.sparkfun.com/datasheets/Sensors/GPS/Venus638FLPx.pdf
+(SkyTraq, v0.7). The board label has not been checked against this.
+
+**Datasheet performance** (page 3; open sky, as specified by SkyTraq):
+
+| | |
+|---|---|
+| Receiver | GPS L1 C/A, SBAS (WAAS/EGNOS); 65 channels; no GLONASS/Galileo/BeiDou |
+| Position accuracy | 2.5 m CEP |
+| Velocity accuracy | 0.1 m/s |
+| Timing accuracy | 60 ns (1PPS) |
+| TTFF | 29 s cold, 3.5 s with AGPS, 1 s hot; reacquisition < 1 s |
+| Sensitivity | −165 dBm tracking, −148 dBm cold start |
+| Update rate | 1 / 2 / 4 / 5 / 8 / 10 / **20 Hz** (default 1 Hz) |
+| Dynamics | 4 g; altitude < 18 000 m or velocity < 515 m/s (COCOM: either, not both) |
+| Interface | UART, 3.3 V LVTTL; 4800 / 9600 / 38400 / 115200 baud (breakout default 9600) |
+| Protocol | NMEA-0183 v3.01 (GGA GLL GSA GSV RMC VTG; default GGA GSA GSV RMC VTG) and SkyTraq binary |
+| Supply | 2.8–3.6 V; VBAT backup 1.5–6 V |
+| Current (-L, 3.3 V) | 68 mA enhanced acquisition, 50 mA low-power acquisition, **29 mA tracking** |
+| Logging | on-chip, about 75 000 points; external SPI flash optional |
+| Temperature | −40 to +85 °C operating |
+| Package | LGA69, 10 x 10 x 1.3 mm |
+| Antenna | RF input matched to 50 Ω; passive, or active with 10–30 dB gain and NF < 2 dB (bias is external) |
+
+The 20 Hz fix rate used here is the module's maximum, so it has been
+reconfigured from the 1 Hz / 9600 baud default (NMEA output is at 115200 on
+`Serial2`). The reconfiguration command is not recorded in the tree; see the
+note below. Datasheet accuracy is absolute (2.5 m); `architecture.md` has what
+this car measures.
+
+**Breakout pinout** (from the board's Eagle schematic; pin order within each
+header is the schematic's and has not been checked against the silkscreen):
+
+| Header | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| JP1 MAIN | GND | 3.3 V | TX0 | RX0 (10 kΩ series) |
+| JP2 MISC | VBAT | GND | NAV (LED / GPIO0) | PPS |
+| JP3 SPI | CS | CLK | MISO | MOSI |
+| JP4 AUX | RX1 | TX1 | SCL | SDA |
+
+Antenna: SMA edge connector with a 33 nH inductor and 22 pF capacitor from
+3.3 V for an optional active-antenna bias. Solder jumpers: **SJ1 BTS**
+(BOOT_SEL), **SJ2 PSE** (search-engine mode: low-power vs enhanced
+acquisition), **SJ3 BAT** (a VBAT path from 3.3 V through a BAS16 diode and
+330 Ω; its default state was not worked out from the schematic). Red status
+LED on NAV, active low until a fix. VBAT (JP2 pin 1) is the pin to feed from a
+coin cell for hot starts.
+
+Wiring to the Due (see the pin map below): JP1 TX0 → Due RX2 (D17), JP2 PPS
+→ D22, 3.3 V and GND from the Due. The Due's TX2 (D16) to JP1 RX0 is only
+needed to send configuration.
+
+Gotchas from the datasheet:
+- **The 1PPS pin must not be pulled high during power-on reset**, or the module
+  enters debug mode and freezes (note 7, p. 11). D22 is a plain `INPUT`, which
+  is safe; do not add `INPUT_PULLUP`.
+- Without a VBAT supply the receiver **cold-starts every power-up** (29 s
+  instead of about 1 s).
+- Logic is 3.3 V: not 5 V tolerant.
+
+> **Open items.** The module's configuration (20 Hz, 115200 baud, sentence
+> list) is stored in its own flash, and the command that set it is not in the
+> tree; if the module is ever replaced, it will come up at 1 Hz / 9600 baud.
+> Record the SkyTraq binary configuration sequence when it is next done.
 
 ### Storage — Adafruit microSD breakout
 
@@ -107,10 +172,11 @@ the MPU's bus, for the reason above. Refreshed at 10 Hz.
 | Motor command analog in | A0 | `MOTOR_CMD_IN 0` |
 | TX LED | D39 | |
 
-### Radio — Digi XBee-PRO 900 (XBP09-DP), legacy DigiMesh
+### Replaced radio — Digi XBee-PRO 900 (XBP09-DP), legacy DigiMesh
 
-On `Serial1` @ 115200. The pit side reaches the PC through the FTDI adapter on
-COM11.
+Replaced by the LPX 900 below on 2026-12-15. It was on `Serial1` @ 115200, with
+the pit side on COM11 through the FTDI adapter. Kept for the history and the
+measurements taken against it.
 
 | | |
 |---|---|
@@ -125,13 +191,111 @@ different module with selectable 10/200 kbps and −101/−110 dBm sensitivity.
 Mixing the two datasheets has already caused real errors in this project.
 
 The missing flow control is why SD download is a block-request protocol rather
-than a stream, and why `XFER_BLOCK` is pinned at 1024.
+than a stream, and why `XFER_BLOCK` is pinned at 1024 (measured on this radio).
+
+### Radio — Digi XBee LPX 900 (`XB-LPX-DMST-001`) x2, DigiMesh
+
+Fitted 2026-12-15, replacing the XBP09-DP **in place on `Serial1`**: same
+transparent-serial role, no new port, no firmware restructuring. Pit side on
+COM11 through a SparkFun XBee USB explorer made for the XBee-PRO 900; it works
+with the LPX (the core serial pins are the same).
+
+**As configured** (both radios, saved with `WR`; read and changed from the
+GUI's Device tab, Radios panel, which reaches the car over the air):
+
+| | pit | car |
+|---|---|---|
+| Name (`NI`) | PIT | CAR |
+| Address | `0013A200 428BBB1F` | `0013A200 4289CCA3` |
+| Serial (`BD`) | 7 = 115200 | 7 = 115200 |
+| RF rate (`BR`) | 1 = 200 kb/s | 1 = 200 kb/s |
+| Network ID / preamble | `ID` 2A7C, `HP` 0 | same |
+| Destination (`DH`/`DL`) | the car (unicast) | the pit (unicast) |
+| TX power (`PL`) | 4 = +19 dBm (maximum) | same |
+| Channel mask (`CM`) | `FFFFFFFFFFF7FFFF` (factory) | same |
+| Firmware / hardware | VR 8000 / HV 5A41 | same |
+
+Both ends must match on `BR`, `ID`, `HP` and `CM` or they stop hearing each
+other. `BD` on the car must equal the firmware's `Serial1` rate, and on the pit
+the GUI's. Flash life of `WR` is about 10 000 cycles, so settings are written
+only when changed. Firmware has a `QUIET <ms>` command (at most 15 s) that
+mutes the live radio stream for a noise scan; SD logging is unaffected.
+
+| | |
+|---|---|
+| Band | 902–928 MHz; DigiMesh, point-to-point / point-to-multipoint |
+| **RF data rate** | **`BR` 0 = 10 kb/s, `BR` 1 = 200 kb/s** (default 1). Digi's spec table still lists the old 10/110/250 kb/s with −113/−108/−104 dBm; the sensitivity at 200 kb/s is not stated for the new rates |
+| Channels | 64 numbered (902.4 + 0.4 n MHz, US); the radio hops on the first `MF` = **25** enabled in `CM`. With the factory mask (channel 19 off) that is channels 0-18 and 20-25, 902.4-912.4 MHz |
+| TX power | up to 19 dBm ERP |
+| UART | up to 921.6 kbps; SPI to 5 Mbps |
+| Supply | 2.1–3.6 V (3.3 V typ); 110 mA TX / 28 mA RX / 1.2 µA sleep |
+| Transceiver | EFR32FG13P231F512 @ 40 MHz |
+| Form factor | through-hole, RPSMA, 24.4 x 27.6 mm, 3.1 g |
+| Range (Digi) | up to 17 km rural / 3 km urban LOS; 140 m indoor |
+| Security | 256-bit AES |
+| Temp range | −40 to 85 C |
+
+**Keep `BR` at 1 (200 kb/s).** The 10 kb/s setting **cannot** carry 40 Hz
+telemetry: the 1 Hz keyframe alone needs 107 ms of airtime against a 100 ms
+window at 10 Hz. (An earlier revision of this file said to set 110 kb/s; that
+rate does not exist on this module.) Link-budget arithmetic is in
+`architecture.md`.
+
+**Antennas:** the module's connector is RP-SMA and the L-com antennas below are
+RP-SMA, so they connect directly.
+
+**Pinout** (source: *Digi XBee LPX 900 Module User Guide*, "Pin signals for the
+through-hole XBee LPX 900 Module", p. 58; PDF kept in
+`Z:\Equipment\Electronic Components\serial_rf`). 20 pins; the table is
+identical to the XBee XR 900's.
+
+| Pin | Name | Pin | Name |
+|---|---|---|---|
+| 1 | VCC | 11 | DIO4 / SPI_MOSI |
+| 2 | **DOUT** / DIO13 | 12 | CTS / DIO7 |
+| 3 | **DIN** / CONFIG / DIO14 | 13 | ON/SLEEP / DIO9 |
+| 4 | DIO12 / SPI_MISO | 14 | [reserved] - leave open or ground |
+| 5 | RESET (input) | 15 | ASSOCIATE / DIO5 |
+| 6 | RSSI PWM / DIO10 | 16 | RTS / DIO6 |
+| 7 | PWM1 / DIO11 / I2C SDA | 17 | AD3 / DIO3 / SPI_SSEL |
+| 8 | [reserved] - do not connect | 18 | AD2 / DIO2 / SPI_CLK |
+| 9 | DTR / SLEEP_RQ / DIO8 | 19 | AD1 / DIO1 / SPI_ATTN / I2C SCL |
+| 10 | GND | 20 | AD0 / DIO0 / commissioning button |
+
+- **Minimum for two-way serial: VCC, GND, DOUT, DIN.** For serial firmware
+  update/recovery also connect RTS and DTR.
+- Wire to the Due crossed: module DOUT -> Due RX1, module DIN -> Due TX1. Module
+  UART is DCE (CTS is an output; RTS and DTR are inputs).
+- **Logic is VCC-referenced and not 5 V tolerant:** input pins are rated
+  -0.3 V to VCC, so run the module and its adapter at 3.3 V.
+- **No USB on the module** - UART and SPI only. A PC connection needs a USB-UART
+  carrier. Digi's guide documents the **XBIB-C** development board (USB-C,
+  sold separately, built-in USB-UART, RESET and commissioning buttons, UART
+  dip switch). Its guide section is titled "Micro Mount"; whether it also takes
+  the through-hole module is not confirmed.
+- Still not stated in text: pin pitch and the mechanical dimensions (they are
+  in the drawings, p. 65 on). Pull those before ordering a carrier.
+
+Still open:
+
+1. **`XFER_BLOCK` must be re-tested.** The 1024 figure was measured against the
+   XBee-PRO's 156.25 kbps drain. The LPX is a different radio (200 kb/s,
+   unicast with MAC retries) and 1024 may behave differently. Re-run the
+   512/1024/2048 sweep.
+2. **Footprint pitch** is still unconfirmed from the mechanical drawing. The
+   USB explorer works, so it is compatible in practice, but check before
+   designing a carrier board.
+3. **Range.** Only bench-tested so far (RSSI about −8 dBm at arm's length).
+   Measure RSSI and the `GD`/`TR`/`EA` counters at the track, with a scan.
 
 ### Antennas — L-com RE905U-TM, x2 (car roof and pit)
 
 5 dBi omnidirectional, vertically polarised, **magnetic mount**, 180 mm whip,
-30 mm base diameter, 824–960 MHz, VSWR ≤ 2.0, straight TNC male (that is what
-the `-TM` suffix denotes). Correct antenna type for this application on both
+30 mm base diameter, 824–960 MHz, VSWR ≤ 2.0. **Connector: RP-SMA** (checked on
+the parts, 2026-12-15), which mates directly with the LPX's RP-SMA jack. This
+file used to say "straight TNC male, from the `-TM` suffix"; that was wrong, so
+the part number above is suspect too - read it off the antenna before
+re-ordering. Correct antenna type for this application on both
 ends — omni is required because the car circles the pit continuously.
 
 > **Open question: what is the car's roof made of?** A magnetic mount uses the
@@ -182,74 +346,6 @@ not say.
 ---
 
 ## On order
-
-### Digi XBee LPX 900 — `XB-LPX-DMST-001` x2
-
-Replaces the XBP09-DP **in place on `Serial1`**. Same transparent-serial role,
-no new port, no firmware restructuring.
-
-| | |
-|---|---|
-| Band | 902–928 MHz; DigiMesh, point-to-point / point-to-multipoint |
-| **RF data rate** | **10 / 110 / 250 kbps, selectable via `BR`** |
-| Sensitivity | −113 / −108 / −104 dBm respectively |
-| Channels | 101 (low, mid) / 50 (high) |
-| TX power | up to 19 dBm ERP |
-| UART | up to 921.6 kbps; SPI to 5 Mbps |
-| Supply | 2.1–3.6 V (3.3 V typ); 110 mA TX / 28 mA RX / 1.2 µA sleep |
-| Transceiver | EFR32FG13P231F512 @ 40 MHz |
-| Form factor | through-hole, RPSMA, 24.4 x 27.6 mm, 3.1 g |
-| Range (Digi) | up to 17 km rural / 3 km urban LOS; 140 m indoor |
-| Security | 256-bit AES |
-| Temp range | −40 to 85 C |
-
-**Set `BR` to 110 kbps on both ends.** It is the only rate that both carries the
-live 40 Hz stream and improves link budget; the arithmetic is in
-`architecture.md`. The 10 kbps rate **cannot** carry 40 Hz telemetry — the 1 Hz
-keyframe alone needs 107 ms of airtime against a 100 ms window at 10 Hz.
-
-**Pinout** (source: *Digi XBee LPX 900 Module User Guide*, "Pin signals for the
-through-hole XBee LPX 900 Module", p. 58; PDF kept in
-`Z:\Equipment\Electronic Components\serial_rf`). 20 pins; the table is
-identical to the XBee XR 900's.
-
-| Pin | Name | Pin | Name |
-|---|---|---|---|
-| 1 | VCC | 11 | DIO4 / SPI_MOSI |
-| 2 | **DOUT** / DIO13 | 12 | CTS / DIO7 |
-| 3 | **DIN** / CONFIG / DIO14 | 13 | ON/SLEEP / DIO9 |
-| 4 | DIO12 / SPI_MISO | 14 | [reserved] - leave open or ground |
-| 5 | RESET (input) | 15 | ASSOCIATE / DIO5 |
-| 6 | RSSI PWM / DIO10 | 16 | RTS / DIO6 |
-| 7 | PWM1 / DIO11 / I2C SDA | 17 | AD3 / DIO3 / SPI_SSEL |
-| 8 | [reserved] - do not connect | 18 | AD2 / DIO2 / SPI_CLK |
-| 9 | DTR / SLEEP_RQ / DIO8 | 19 | AD1 / DIO1 / SPI_ATTN / I2C SCL |
-| 10 | GND | 20 | AD0 / DIO0 / commissioning button |
-
-- **Minimum for two-way serial: VCC, GND, DOUT, DIN.** For serial firmware
-  update/recovery also connect RTS and DTR.
-- Wire to the Due crossed: module DOUT -> Due RX1, module DIN -> Due TX1. Module
-  UART is DCE (CTS is an output; RTS and DTR are inputs).
-- **Logic is VCC-referenced and not 5 V tolerant:** input pins are rated
-  -0.3 V to VCC, so run the module and its adapter at 3.3 V.
-- **No USB on the module** - UART and SPI only. A PC connection needs a USB-UART
-  carrier. Digi's guide documents the **XBIB-C** development board (USB-C,
-  sold separately, built-in USB-UART, RESET and commissioning buttons, UART
-  dip switch). Its guide section is titled "Micro Mount"; whether it also takes
-  the through-hole module is not confirmed.
-- Still not stated in text: pin pitch and the mechanical dimensions (they are
-  in the drawings, p. 65 on). Pull those before ordering a carrier.
-
-Things to verify on arrival:
-
-1. **Footprint pitch.** The pin count (20) and order now match the XBee
-   through-hole layout; confirm the pitch (expected 2 mm) from the guide's
-   mechanical drawing before committing to a carrier board.
-2. **`XFER_BLOCK` must be re-tested.** The 1024 figure was measured against a
-   156.25 kbps drain. At 110 kbps the drain is lower and 1024 may start
-   behaving the way 2048 did. Re-run the 512/1024/2048 sweep.
-3. **Lead time.** DigiKey listed 17 weeks; Digi's own model page showed
-   "Coming soon."
 
 ### SparkFun Thing Plus ESP32-WROOM (USB-C) — `WRL-20168` x1
 

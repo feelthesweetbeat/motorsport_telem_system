@@ -34,7 +34,7 @@ Last updated 2026-11-29.
   motor ──────────────┤ D7 PWM, D6 DIR, A0 command sense                            │
                       │                                                             │
                       │ Serial  @115200 ──► USB programming port ──► COM10 (diag)   │
-                      │ Serial1 @115200 ──► XBee-PRO 900 ──RF──► pit XBee ──► COM11 │
+                      │ Serial1 @115200 ──► XBee LPX 900 ──RF──► pit XBee ──► COM11 │
                       │ Serial3          ──► UNUSED (ESP32 goes here)               │
                       └─────────────────────────────────────────────────────────────┘
                                                                         │
@@ -59,9 +59,11 @@ Both radio ends use an **L-com RE905U-TM, 5 dBi omni, vertical** — car roof
 | MPU-9150 internal | — | **200 Hz** | `setRate(4)`; DLPF mode 3 = 44 Hz accel / 42 Hz gyro bandwidth |
 | GPS fixes | 50 ms | **20 Hz** | `$GPRMC` on `Serial2` |
 | `MAIN_LOOP_PERIOD` | 10 000 µs | **100 Hz** | IMU read, fusion/estimator step (Timer3) |
-| `TLM_LOOP_PERIOD` | 25 000 µs | **40 Hz** | telemetry frame **and** the SD log line (Timer2) |
+| `TLM_LOOP_PERIOD` | 25 000 µs | **40 Hz** | the SD log line, every channel (Timer2) |
+| radio frame | every 4th tick | **10 Hz** default | `RATE 40/20/10/5` from the GUI; RAM only, 10 after a reboot. Only the 25 radio channels |
 | `HUD_LOOP_PERIOD` | 100 000 µs | **10 Hz** | driver OLED (Timer4) |
-| keyframe | 1 000 ms | **1 Hz** | full-schema frame, so a late-joining ground station learns slow channels |
+| keyframe | 1 000 ms | **1 Hz** | every radio channel, so a late-joining ground station learns slow channels |
+| backfill | — | **~28 frames/s** | SD log replayed as binary frames at the radio stride; card-read bound |
 | SD flush | 1 000 ms | 1 Hz | force-sync the write buffer |
 
 ### On the pit PC
@@ -123,6 +125,25 @@ Determined at boot from the fixes (forward vs reverse), not from the
 magnetometer.
 
 ### GPS
+
+The receiver is a SparkFun Venus GPS (SMA connector variant) carrying a
+SkyTraq **Venus638FLPx-L**; see `hardware-reference.md` for the pinout and
+datasheet figures. Datasheet against what this car measures:
+
+| quantity | datasheet | measured here |
+|---|---|---|
+| Update rate | 1/2/4/5/8/10/20 Hz, default 1 Hz | **20 Hz**, so the module is configured, not factory |
+| Position accuracy | 2.5 m CEP (open sky) | 0.12 m median scatter about its own track: *precision*, not absolute accuracy |
+| Velocity accuracy | 0.1 m/s | 0.05 m/s Doppler noise |
+| Timing (1PPS) | 60 ns | not measured |
+| Cold start / hot start | 29 s / 1 s (3.5 s with AGPS) | not measured |
+| Dynamics limit | 4 g, 515 m/s, 18 000 m | far inside the limit |
+| Serial | 9600 default, adjustable to 115200 | 115200 on `Serial2` |
+| Tracking power | 29 mA @ 3.3 V | not measured |
+
+The datasheet's 2.5 m is an absolute-position figure; the decimetre scatter
+above is repeatability between consecutive fixes, which is what lap timing and
+the filter use. Do not read one as contradicting the other.
 
 | quantity | measured | note |
 |---|---|---|
@@ -198,6 +219,54 @@ value changed, then CRC16.
 For comparison, the ASCII line measures 132 B/frame on the radio and 244–245 B
 in the SD log (`TLM_MSG_LEN` caps it at 360 B — ample).
 
+### Radio rate and radio channels (since 2026-12-17)
+
+The table above is the full 47-channel stream at 40 Hz, which is what the
+radio carried until 2026-12-17. Now, so that a track with walls can recover
+its gaps in the windows when the car is in sight:
+
+- **The radio sends every 4th tick (10 Hz) by default.** `RATE <hz>` picks 40,
+  20, 10 or 5. Frames keep the tick's own `seq`, and the stride rides in the
+  flags' high nibble (stride − 1), so the GUI does not read a step of 4 as
+  three lost frames. The SD log is untouched: every tick, every channel.
+- **25 of the 47 channels go on the radio** (`RADIO_MASK`, announced in the
+  schema as `!RADIOMASK,<hex>`). Off the radio, still logged: `gpsTime`,
+  `imuSampleUtc`, `altitude`, raw accel/gyro/mag counts, `encoder`,
+  `analogIn` and the car-health ids 23–30. The live tab greys them out.
+- **Backfill is binary.** Each stored CSV line is re-encoded as a
+  self-contained radio frame (~81 B, `REPLAY|KEY`), every stride'th line only,
+  paced by a byte budget (`FILLBPS`, default 5 000 B/s) and a 4 ms-per-tick
+  card budget that yields to the GPS.
+
+Measured on the bench, 2026-12-17 (LPX pair, arm's length):
+
+| | before | now |
+|---|---|---|
+| Live, 10 Hz | — | **~50 B/frame, ~500 B/s** |
+| Live, 40 Hz, radio channels only | 65 B/frame, 2 606 B/s | 42 B/frame, 1 671 B/s |
+| Backfill | 10 lines/s of 245 B = **0.25 s of driving per s** | **~28 frames/s = 2.8 s of driving per s** |
+| Backfill fidelity | — | 300/300 frames at budgets 5 000, 8 000 and 11 000 B/s; every replayed frame equals the live one with the same `seq` to the channel's resolution |
+
+**Backfill is bound by reading the card, not by the radio**: about 1.4 ms per
+245-byte line with the SD library at its default 4 MHz SPI clock
+(`SPI_HALF_SPEED`), so raising `FILLBPS` changes nothing. Three things were
+found getting there:
+
+1. `fillLineSeq()` read the **last** field before `*CRC` as the sequence. That
+   stopped being `seq` when the fused and lap columns were appended after it,
+   so backfill had been silently sending nothing since; it now reads field 22.
+2. Unaligned `File::read()` goes through the SD library's one shared block
+   cache and evicts the log's half-written block (3.5 ms per line). Reads now
+   start on a 512-byte boundary, which the library serves without the cache.
+3. A 4 ms fill tick overflowed the GPS's 128-byte serial ring: `nmeaBad` +38
+   in 11 s of backfill against +1 without. The fill loop now drains the GPS
+   between lines and stops when the ring is half full; afterwards +1 in 10 s,
+   the same as the baseline.
+
+The old ASCII replay also numbered frames one too low (the CSV is written
+before `tlmSeq++`, the live frame after); replayed frames now use the live
+numbering.
+
 > The in-code comment at `tsl_daq_tlm_hud.ino:972` still quotes 38 B/frame and
 > 1.5 kB/s. **Those figures predate the fused estimator (ch. 38–46) and lap
 > timing (ch. 31–37) channels**, which all change every frame at 40 Hz. Current
@@ -239,7 +308,7 @@ Known current draws:
 | | |
 |---|---|
 | XBee-PRO 900 | 17 dBm class; see Digi sheet |
-| XBee LPX 900 (on order) | 110 mA TX / 28 mA RX / 1.2 µA sleep, 2.1–3.6 V |
+| XBee LPX 900 (fitted) | 110 mA TX / 28 mA RX / 1.2 µA sleep, 2.1–3.6 V |
 | Due + peripherals | not measured |
 
 **To fill in:** supply topology, regulator, battery capacity, measured total
@@ -251,37 +320,62 @@ draw, and expected run time. See gap 1 — this is the top-priority gap.
 
 ### Current link
 
+The XBee LPX 900 (`XB-LPX-DMST-001`) pair is integrated, replacing the
+XBee-PRO 900 on `Serial1` in place. It was configured on 2026-12-15 and
+measured on the bench the same day: telemetry runs at the full 40 Hz with
+the radios in unicast, and the Radios panel (Device tab) reads, scans and
+writes both modules over the air.
+
 | | value |
 |---|---|
-| Radio | XBee-PRO 900 (XBP09-DP), **156.25 kbps fixed** |
-| TX power | +17 dBm (50 mW) |
-| Sensitivity | −100 dBm |
-| Antennas | 5 dBi omni both ends |
-| **System gain** | **17 + 5 + 5 + 100 = 127 dB** |
+| Radio | XBee LPX 900, DigiMesh, transparent serial at **115200** (`BD` 7) |
+| RF data rate | **200 kb/s** (`BR` 1; `BR` 0 = 10 kb/s) |
+| Hop set | **25 channels** (`MF` 25), from the mask in `CM` |
+| TX power | +19 dBm (`PL` 4, the maximum) |
+| Addressing | unicast between the pair (`DH`/`DL` = the other's `SH`/`SL`) |
+| Network ID | `ID` 2A7C on both |
+| Antennas | 5 dBi omni, RP-SMA, both ends |
+| **System gain** | **not re-measured; see the note below** |
 
-### With the LPX 900 on order
+The earlier XBee-PRO link's 127 dB figure used the XBP09's 156.25 kb/s rate and
+its −100 dBm sensitivity; neither applies to this pair. The LPX's sensitivity
+at 200 kb/s is not yet mapped from the guide's table to `BR` 1. Until it is,
+do not quote a system gain or margin for the current link.
 
-| `BR` | TX | sens | **system gain** | vs today | net capacity (~46% eff.) | carries 40 Hz? |
-|---|---|---|---|---|---|---|
-| 250 kbps | 19 | −104 | 123 dB | −4 dB | 14.4 kB/s | yes (18% used) |
-| **110 kbps** | 19 | −108 | **137 dB** | **+10 dB** | **6.3 kB/s** | **yes (41% used)** |
-| 10 kbps | 19 | −113 | 132 dB | +5 dB | 575 B/s | **no — 4.5x over** |
+### LPX 900 rate options
 
-The 46% RF efficiency factor is derived from this system's own measurements:
+`BR` has two settings (LPX guide, BR command): **0 = 10 kb/s, 1 = 200 kb/s**.
+Digi's spec table in the same guide still lists the old 10/110/250 kb/s rates
+with −113/−108/−104 dBm, so the sensitivity at 200 kb/s is **presumed** to be
+near the old 250 kb/s figure (−104 dBm) and has not been confirmed. Treat the
+`BR` 1 row as indicative.
+
+| `BR` | TX | sens | **system gain** | net capacity (~46% eff.) | carries 40 Hz? |
+|---|---|---|---|---|---|
+| 1 = 200 kb/s (in use) | 19 | −104 (presumed) | **133 dB** | **11.5 kB/s** | **yes (23% used)** |
+| 0 = 10 kb/s | 19 | −113 | 142 dB | 575 B/s | **no, 4.5x over** |
+
+System gain = TX 19 + two 5 dBi antennas 10 + sensitivity. The old XBee-PRO
+link was 127 dB, so `BR` 1 is about +6 dB on paper. The 46% RF efficiency
+factor comes from the XBee-PRO measurement below and is **not re-measured on
+the LPX**; the measured part is that 40 Hz telemetry (about 2.6 kB/s) runs
+with no loss on the bench.
+
+The 46% factor is derived from this system's own measurements on the old link:
 2 606 B/s of payload on a link that sustains about 9 kB/s out of 156.25 kbps raw.
 
 ### Path loss and margin
 
 Free-space path loss at 915 MHz = **91.7 dB + 20·log₁₀(d in km)**.
 
-| distance | path loss | **margin today** | margin at `BR`=110k |
+| distance | path loss | margin, old XBee-PRO | margin, LPX `BR` 1 (presumed) |
 |---|---|---|---|
-| 500 m | 85.7 dB | **41 dB** | 51 dB |
-| 1 km | 91.7 dB | **35 dB** | 45 dB |
-| 2 km | 97.7 dB | **29 dB** | 39 dB |
+| 500 m | 85.7 dB | 41 dB | 47 dB |
+| 1 km | 91.7 dB | 35 dB | 41 dB |
+| 2 km | 97.7 dB | 29 dB | 35 dB |
 
 **Sitting inside the circuit the car is never more than ~1 km away, so there is
-already ~35 dB of spare margin.** This is the single most important fact about
+already ~35 dB of spare margin (about 41 dB with the LPX, on the presumed sensitivity).** This is the single most important fact about
 the RF design: **the link is not range-limited.** Any dropouts observed are
 obstruction, antenna geometry or multipath, and neither a stronger radio nor a
 bigger pit antenna addresses those.
@@ -385,19 +479,20 @@ would end the guessing.
 
 ### 6. The magnetometer is logged and transmitted but has no consumer
 
-Channels 13–15 are read, scaled and sent at 40 Hz — **6 B/frame ≈ 240 B/s, about
-9% of the telemetry budget** — and nothing uses them. Heading comes from the GPS
-fixes via `boot_cal`'s forward-vs-reverse determination, not from the mag. Either
-wire it into the attitude solution or drop it from the radio schema. It is the
-cheapest bandwidth in the system if a lower RF rate is ever wanted.
+Channels 13–15 are read, scaled and logged at 40 Hz, and nothing uses them.
+Heading comes from the GPS fixes via `boot_cal`'s forward-vs-reverse
+determination, not from the mag. **Off the radio since 2026-12-17** (they cost
+6 B/frame there); still in the SD log, so wiring them into the attitude
+solution later loses no data.
 
 ### 7. Eight car-health channels declared but not wired
 
 Channels 23–30 (throttle position, brake pressure, engine RPM, oil temp, water
-temp, oil pressure, fuel level, fuel flow) carry zeros — **16 B of keyframe
-payload, ~12% of it**. Declaring them early so channel ids never shift is the
-right call; just note the cost, and that slot 23–30 is where supply voltage
-(gap 1) should go.
+temp, oil pressure, fuel level, fuel flow) carry zeros. Declaring them early so
+channel ids never shift is the right call. They are off the radio since
+2026-12-17 (they cost 16 B of every keyframe); **when one is wired, take its
+bit out of `RADIO_DROP`** or it will be logged but never seen live. Slot 23–30
+is where supply voltage (gap 1) should go.
 
 ### 8. MPU-9150 is EOL with no second source
 
@@ -442,9 +537,10 @@ calibration with no in-flight detection.**
 
 Worth recording, so these are not re-litigated:
 
-- **Link budget.** ~35 dB of margin at 1 km today. Range is not the problem.
-- **Bandwidth.** 2.6 kB/s on a link sustaining ~9 kB/s; 41% utilisation even
-  after dropping to `BR`=110 kbps. Nothing is tight.
+- **Link budget.** ~41 dB of margin at 1 km with the LPX (presumed sensitivity; ~35 dB on the old XBee-PRO). Range is not the problem.
+- **Bandwidth.** ~0.5 kB/s live at 10 Hz (1.7 kB/s at 40 Hz) plus ~2.4 kB/s
+  while backfilling, on a link that sustained ~9 kB/s on the old radio.
+  Nothing is tight; backfill is bound by the card, not the link.
 - **Flow control on the download path.** Absent in hardware, but the block
   protocol makes the transfer self-pacing by construction.
 - **GPS latency.** Measured at 0.220 s and compensated in both firmware and
