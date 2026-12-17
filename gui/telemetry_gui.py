@@ -982,6 +982,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         self._fill_until = 0.0
         self._fill_last_a = None          # first frame of the last request
         self._fill_tries = 0              # times that same request was made
+        self._fill_problem = None         # why backfill is not happening
         self.rows_received = 0
         self._last_rate_check = time.time()
         self._rows_at_last_check = 0
@@ -1725,6 +1726,19 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             # The car finished a request (or gave up on it): ask for the next
             # gap now instead of waiting out the timeout.
             self._fill_busy = False
+            return
+        if text.startswith(("!ERR,no log to backfill", "!ERR,requested frames",
+                            "!ERR,cannot open log")):
+            # The car cannot serve this gap at all (not logging, or the frames
+            # predate its index). Say so and drop it, rather than retrying in
+            # silence - a refused backfill used to look like no backfill.
+            if self.reader and self._fill_last_a is not None:
+                self.reader.drop_gap(self._fill_last_a)
+            self._fill_busy = False
+            self._fill_tries = 0
+            why = text.split(",", 1)[1]
+            self._fill_problem = "backfill refused: " + why
+            self.status_bar.showMessage(self._fill_problem, 10000)
             return
         if text.startswith("!TRIAD,") or text.startswith("!TRIADSTAT,"):
             self._on_triad(text)
@@ -2588,6 +2602,14 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             self._fill_busy = False
             self._fill_tries = 0
             return
+        if self.car_logging is False:
+            # Backfill replays the car's SD log; with logging off there is
+            # nothing to replay, and frames lost now can never be recovered
+            # (a new log file starts a new index). Don't ask - explain.
+            self._fill_problem = ("not backfilling: the car is not logging "
+                                  "- press Start logging")
+            return
+        self._fill_problem = None
         a, b, s = gap
         # A gap the car answered three times without filling is one it cannot
         # serve - logging was off, or it is older than its index. Without this
@@ -2754,7 +2776,8 @@ class TelemetryWindow(QtWidgets.QMainWindow):
                 self.link_label.setText(
                     "link: %d rx, %d lost (%.2f%%), %d gap%s, radio %g Hz"
                     % (got, missed, loss, gaps, "" if gaps == 1 else "s",
-                       CAR_TICK_HZ / max(1, self.reader.stride)))
+                       CAR_TICK_HZ / max(1, self.reader.stride))
+                    + ("\n" + self._fill_problem if self._fill_problem else ""))
                 skipped = self.reader.parse_failures
                 self.status_bar.showMessage(
                     f"{self.rows_received} rows   {rate:.1f} rows/s   "
