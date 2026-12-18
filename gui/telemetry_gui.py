@@ -138,8 +138,9 @@ DEFAULT_RADIO_HZ = 10
 # The car replays a gap from its SD log as binary frames at the live stride.
 # Measured on the bench (2026-12-17): ~33 frames/s with the SD card at 12 MHz,
 # limited by reading the card, not the radio - so at 10 Hz a second of link
-# recovers ~3.3 s of driving (the old ASCII replay managed 0.25 s). Ten
-# minutes offline is about 3 minutes to fetch; beyond that, skip and say so.
+# recovers ~3.3 s of driving (the old ASCII replay managed 0.25 s). A gap in
+# the last ~20 s comes from the car's RAM instead: ~58 frames/s, ~5.8 s per s.
+# Ten minutes offline is about 3 minutes to fetch; beyond that, skip and say so.
 RESUME_MAX_BACKFILL_S = 600.0
 # Tolerance before a falling sequence number is read as a car restart rather
 # than ordinary out-of-order arrival.
@@ -2005,7 +2006,9 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             "When the link recovers, ask the car to re-send the frames that "
             "were lost. Served from its SD log at the radio rate, paced so "
             "live telemetry keeps priority; at 10 Hz a second of link "
-            "recovers about 3 s of driving.")
+            "recovers about 6 s of driving for a gap in the last 20 s (kept in "
+            "the car's RAM, even with logging off) and about 3 s for an older "
+            "one (read from its SD log).")
         view_form.addRow(self.backfill_cb)
         self.link_label = QtWidgets.QLabel("link: idle")
         self.link_label.setStyleSheet("color:#909090;")
@@ -2602,13 +2605,10 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             self._fill_busy = False
             self._fill_tries = 0
             return
-        if self.car_logging is False:
-            # Backfill replays the car's SD log; with logging off there is
-            # nothing to replay, and frames lost now can never be recovered
-            # (a new log file starts a new index). Don't ask - explain.
-            self._fill_problem = ("not backfilling: the car is not logging "
-                                  "- press Start logging")
-            return
+        # Asked even with logging off: the car keeps its last ~20 s of radio
+        # frames in RAM and serves a recent gap from there. An older one it
+        # refuses with "!ERR,no log to backfill from", which _on_notice turns
+        # into a message and a dropped gap.
         self._fill_problem = None
         a, b, s = gap
         # A gap the car answered three times without filling is one it cannot
@@ -2625,8 +2625,9 @@ class TelemetryWindow(QtWidgets.QMainWindow):
                 "frames from %d could not be backfilled - skipped" % a, 6000)
             return
         # The car answers !FILLEND when it is done, which clears _fill_busy;
-        # the timeout only covers that line being lost. 15 frames/s is half
-        # the ~28 measured, so a weak link that slows it is not cut short.
+        # the timeout only covers that line being lost. 15 frames/s is under
+        # half the ~33 measured from the card (RAM is faster), so a weak link
+        # that slows it is not cut short.
         n = SerialReader._multiples(a, b, s)
         self._fill_until = now + n / 15.0 + 5.0
         self._fill_busy = True

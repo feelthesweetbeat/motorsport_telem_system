@@ -1272,11 +1272,60 @@ static void binSendFrame(const uint32_t* raw, uint32_t seq, uint32_t uptimeMs,
 #endif
 }
 
+/* ----= Recent radio frames in RAM =--- */
+// Every frame the radio sends (or would send, during a QUIET) is also kept
+// here as a self-contained replay frame: every radio channel, flagged
+// REPLAY|KEY and the stride. A FILL whose range is still in the ring is served
+// straight from it - no card reads, so its pace is the radio's byte budget,
+// not the SD library's, and it works with logging off. Older gaps fall back to
+// the SD log below.
+//
+// Sized for the 10 Hz, 25-channel radio: about 81 B per frame, 810 B per
+// second of driving, so 16 kB holds about 20 s - a car behind a wall or a
+// grandstand. Records are variable length (the body's first byte is its own
+// length), written at monotonic byte positions; overwriting drops whole
+// records from the tail. A RATE change empties it, because every record held
+// must share one stride for a FILL to match it.
+#define RING_BYTES 16384                  // a power of two
+static uint8_t  ringBuf[RING_BYTES];
+static uint32_t ringHead = 0, ringTail = 0;   // monotonic byte positions
+static uint8_t  ringStride = 0;               // stride of every record held
+
+static inline uint8_t ringAt(uint32_t p) { return ringBuf[p & (RING_BYTES - 1)]; }
+static inline uint16_t ringLen(uint32_t p) { return (uint16_t)ringAt(p) + 1; }
+static uint32_t ringSeq(uint32_t p) {        // seq is the U32 after len, flags
+  return (uint32_t)ringAt(p + 2) | ((uint32_t)ringAt(p + 3) << 8) |
+         ((uint32_t)ringAt(p + 4) << 16) | ((uint32_t)ringAt(p + 5) << 24);
+}
+
+static void ringPut(const uint32_t* raw, uint32_t seq, uint32_t uptimeMs) {
+  static uint8_t buf[256];
+  if (ringStride != radioStride) {        // RATE changed: start over
+    ringTail = ringHead;
+    ringStride = radioStride;
+  }
+  const uint8_t flags = BIN_FLAG_REPLAY | BIN_FLAG_KEY |
+      (uint8_t)((ringStride - 1) << BIN_FLAG_STRIDE_SHIFT);
+  const uint16_t n = binEncode(buf, raw, RADIO_MASK, seq, uptimeMs, flags);
+  while (ringHead + n - ringTail > RING_BYTES) ringTail += ringLen(ringTail);
+  for (uint16_t i = 0; i < n; i++) ringBuf[(ringHead + i) & (RING_BYTES - 1)] = buf[i];
+  ringHead += n;
+}
+
+// Seconds of driving the ring holds, for the heartbeat.
+static float ringSpanS() {
+  if (ringHead == ringTail || ringStride == 0) return 0.0f;
+  uint32_t last = ringTail, p = ringTail;
+  while (p != ringHead) { last = p; p += ringLen(p); }
+  return (float)(ringSeq(last) - ringSeq(ringTail)) / (float)TLM_HZ;
+}
+
 /* ----= Telemetry backfill =--- */
-// The SD log already holds every frame, so re-delivering what the radio lost is
-// a matter of finding it again - not of buffering it twice. A RAM ring buffer
-// was the obvious alternative but only stretches to ~20 s at 40 Hz even using
-// all the free memory, and a car behind a hill is out for longer than that.
+// The SD log already holds every frame, so a gap older than the RAM ring above
+// is found again there. (A RAM-only design was rejected when the radio carried
+// 40 Hz of every channel: it stretched to ~20 s using all the free memory.
+// At 10 Hz and 25 channels the same 20 s costs 16 kB, so the ring now serves
+// the recent gaps and the card the rest.)
 //
 // Finding a frame needs an index, because a line's position cannot be computed
 // from its sequence: lines are variable length, and any period with the card
@@ -1303,7 +1352,10 @@ static void binSendFrame(const uint32_t* raw, uint32_t seq, uint32_t uptimeMs,
 // every time. The budget does not bind: reading the card does, about 1.4 ms
 // per 245-byte line with the SD library at its default 4 MHz SPI clock, so
 // the 4 ms tick budget below sets the pace. That budget also yields to the
-// GPS (see fillService), which is why it cannot simply be raised.
+// GPS (see fillService), which is why it cannot simply be raised. With the
+// card at 12 MHz: ~33 frames/s. A gap still in the RAM ring is not card-bound:
+// measured 58 frames/s at 5000 B/s with nmeaBad +0, 72-77 at 8000-11000 but
+// nmeaBad +7-8 per fill, so the default stays 5000.
 #define FILL_TICK_DIVISOR    4        // ASCII fallback (TLM_BINARY 0) only
 #define FILL_BPS_DEFAULT  5000        // backfill bytes per second on the radio
 #define FILL_BPS_MIN       500
@@ -1340,6 +1392,8 @@ bool     fillActive = false;
 uint32_t fillFrom = 0, fillTo = 0, fillSent = 0;
 File     fillFile;
 static uint8_t  fillStride = 1;       // send every Nth frame of the range
+static bool     fillFromRam = false;  // serving from the RAM ring, not the card
+static uint32_t fillRamPos = 0;       // ring position of the next record
 // Where the time goes, printed on the USB port at the end of each fill.
 static uint32_t fillUsRead = 0, fillUsParse = 0, fillLines = 0;
 static int32_t  fillTokens = 0;       // byte budget, refilled each tick
@@ -1372,7 +1426,20 @@ static int fillReadLine(char* line, uint16_t cap) {
 
 static void fillEnd(const __FlashStringHelper* why) {
   if (fillFile) fillFile.close();
-  if (fillActive) {
+  if (fillActive && fillFromRam) {
+    Serial.print(F("fill: "));
+    Serial.print(fillSent);
+    Serial.println(F(" sent from RAM"));
+    Serial1.print(F("!FILLEND,"));
+    Serial1.print(fillFrom);
+    Serial1.print(',');
+    Serial1.print(fillTo);
+    Serial1.print(',');
+    Serial1.print(fillSent);
+    Serial1.print(',');
+    Serial1.print(why);
+    Serial1.println(F(",ram"));
+  } else if (fillActive) {
     Serial.print(F("fill: "));
     Serial.print(fillSent);
     Serial.print(F(" sent, "));
@@ -1392,6 +1459,7 @@ static void fillEnd(const __FlashStringHelper* why) {
     Serial1.println(why);
   }
   fillActive = false;
+  fillFromRam = false;
 }
 
 // Pull the sequence number out of a stored line: field 22 counting from the
@@ -1423,6 +1491,31 @@ static void fillStart(uint32_t from, uint32_t to, uint8_t stride) {
   fillBufN = fillBufPos = 0;
   fillTokens = 0;
   fillUsRead = fillUsParse = fillLines = 0;
+#if TLM_BINARY
+  // The RAM ring first: it serves the range if it holds the first frame of it
+  // that this stride would send, at this stride.
+  if (to >= from && ringStride == stride && ringHead != ringTail) {
+    const uint32_t first = ((from + stride - 1) / stride) * stride;
+    if (ringSeq(ringTail) <= first) {
+      uint32_t p = ringTail;
+      while (p != ringHead && ringSeq(p) < from) p += ringLen(p);
+      fillRamPos = p;
+      fillFromRam = true;
+      fillFrom = from;
+      fillTo = to;
+      fillSent = 0;
+      fillActive = true;
+      Serial1.print(F("!FILLSTART,"));
+      Serial1.print(from);
+      Serial1.print(',');
+      Serial1.print(to);
+      Serial1.print(',');
+      Serial1.print(fillStride);
+      Serial1.println(F(",ram"));
+      return;
+    }
+  }
+#endif
   if (!sdReady || to < from) {
     Serial1.println(F("!ERR,no log to backfill from"));
     return;
@@ -1562,7 +1655,50 @@ static bool fillLineToRaw(char* line, uint32_t* raw, uint64_t* bitmap,
 // Called once per telemetry tick. Sends a bounded number of stored frames so
 // the live stream keeps its bandwidth - catching up must never cost us the
 // present.
+#if TLM_BINARY
+// Lets a frame go out if it would block the loop for at most this many bytes
+// of UART drain (48 B = 4 ms at 115200). The Due's TX ring is 128 B, so
+// insisting on room for the whole frame would cap replay at one frame a tick;
+// writing blindly could stall the loop past the GPS ring's 11 ms.
+#define FILL_TX_SLACK 48
+
+// The RAM ring side of fillService(): no card, so the byte budget and the
+// UART set the pace.
+static void fillServiceRam() {
+  static uint8_t buf[256];
+  const uint32_t t0 = micros();
+  while (fillTokens > 0 && (uint32_t)(micros() - t0) < FILL_TICK_BUDGET_US) {
+    // Overwritten while we were sending: skip to the oldest record held.
+    // The frames lost that way stay a gap and the ground station asks again.
+    if ((int32_t)(fillRamPos - ringTail) < 0) fillRamPos = ringTail;
+    if (fillRamPos == ringHead) { fillEnd(F("done")); return; }
+    const uint32_t seq = ringSeq(fillRamPos);
+    const uint16_t n = ringLen(fillRamPos);
+    if (seq > fillTo) { fillEnd(F("done")); return; }
+    if (seq >= fillFrom) {
+      if (Serial1.availableForWrite() + FILL_TX_SLACK < (int)n + 4) break;
+      readGpsSerial();
+      for (uint16_t i = 0; i < n; i++) buf[i] = ringAt(fillRamPos + i);
+      binWriteWire(Serial1, buf, n, crc16(buf, n));
+      fillTokens -= (int32_t)n + 4;
+      fillSent++;
+    }
+    fillRamPos += n;
+  }
+}
+#endif
+
 static void fillService() {
+#if TLM_BINARY
+  if (fillActive && fillFromRam) {
+    const int32_t perTick = (int32_t)(fillBps / TLM_HZ);
+    fillTokens += perTick;
+    if (fillTokens > 2 * perTick) fillTokens = 2 * perTick;
+    if (tlmPaused || radioQuiet()) return;
+    fillServiceRam();
+    return;
+  }
+#endif
   if (!fillActive || !fillFile) return;
 #if TLM_BINARY
   // Paced by bytes: each tick adds this tick's share of fillBps, and frames go
@@ -7138,7 +7274,26 @@ void handleSketchCommand(const char* line) {
 }
 
 /* ----= Initialize  Methods =--- */
+// Free RAM, as a low-water mark. setup() paints everything between the heap
+// top and its own stack frame with 0xA5; the heap grows up into that from
+// below and the stack down into it from above, so the run of paint still left
+// above the heap top is the least free memory there has been since boot.
+extern "C" char* _sbrk(int incr);
+#define RAM_PAINT 0xA5
+static void ramPaint() {
+  char here;
+  for (char* p = _sbrk(0) + 16; p < &here - 256; p++) *p = (char)RAM_PAINT;
+}
+static uint32_t ramFreeMin() {
+  char here;
+  char* p = _sbrk(0) + 16;
+  char* q = p;
+  while (q < &here && *q == (char)RAM_PAINT) q++;
+  return (uint32_t)(q - p);
+}
+
 void setup() {
+  ramPaint();
   Serial.begin(115200);    // USB programming port: diagnostics only
   Serial1.begin(TLM_BAUD); // XBee -> RF -> PC XBee -> gui/telemetry_gui.py
 #if TLM_MIRROR3
@@ -7794,8 +7949,12 @@ void loop() {
       raw[46] = (uint32_t)(int16_t)lrintf(fusedYawRate * 50.0f);
       // Only every radioStride'th tick goes on the radio (seq stays the
       // tick's own number, so a decimated stream still maps onto the log).
-      if (!tlmPaused && !radioQuiet() && (tlmSeq % radioStride) == 0) {
-        binSendFrame(raw, tlmSeq, millis(), 0);
+      // Every radio-stride tick also goes into the RAM ring, sent or not: a
+      // frame the radio drops, or never sends during a QUIET, can be replayed.
+      if ((tlmSeq % radioStride) == 0) {
+        const uint32_t nowMs = millis();
+        ringPut(raw, tlmSeq, nowMs);
+        if (!tlmPaused && !radioQuiet()) binSendFrame(raw, tlmSeq, nowMs, 0);
       }
     }
 #endif
@@ -7933,7 +8092,12 @@ void loop() {
     Serial.print(F(" lapFall="));
     Serial.print(fuseLapFellBack);
     Serial.print(F(" lapBad="));
-    Serial.println(lapBadFix);
+    Serial.print(lapBadFix);
+    // Least free RAM since boot, and how much driving the replay ring holds.
+    Serial.print(F(" ramFree="));
+    Serial.print(ramFreeMin());
+    Serial.print(F(" ringS="));
+    Serial.println(ringSpanS(), 1);
   }
 
   // Start HUD Loop Frequency

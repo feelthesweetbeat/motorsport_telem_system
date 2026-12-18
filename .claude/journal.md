@@ -12,7 +12,7 @@ the day's main result, not complete logs.
 
 ## 2026-12-17
 
-Slimmed the radio for walled tracks: selectable live rate (default 10 Hz), 25 of 47 channels on the radio (all still logged at 40 Hz), binary byte-paced backfill. Bench: 300/300 replayed frames matching live. Fixed backfill sending nothing (wrong seq field), unaligned SD reads evicting the log cache, and fills overflowing the GPS ring. Swept the SD clock 4-21 MHz (all clean) and set 12 MHz: backfill 29 to 33 frames/s, 3.3 s of driving per second against 0.25. GUI explains refused backfills; Device tab button renamed "Connect: SD card + radios".
+Slimmed the radio for walled tracks: selectable rate (default 10 Hz), 25 of 47 channels on air (all still logged at 40 Hz), binary byte-paced backfill. Fixed backfill sending nothing (wrong seq field), unaligned SD reads, and fills overflowing the GPS ring. SD clock swept 4-21 MHz (all clean), set to 12 MHz: card backfill 33 frames/s. Added a 16 kB RAM ring of the last 20 s: 58 frames/s, 5.8 s of driving per second (0.25 before), works with logging off. GUI explains refused backfills; Device tab button renamed.
 
 ## 2026-12-15 to 2026-12-16
 

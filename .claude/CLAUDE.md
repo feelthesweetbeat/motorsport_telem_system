@@ -14,6 +14,9 @@ PyQt ground station in `gui/`. See `README.md` for the overview.
   station's tabs, build and flash. Under 1000 words by rule.
 - `architecture.md` - signal chain, rates, **measured** performance, RF link
   budget, gap assessment. Read before any claim about throughput or range.
+- `telemetry-framing.md` - the radio wire format: binary frame layout, CRC,
+  schema handshake, on-change/keyframes/stride, backfill messages. Change it
+  with any change to `binEncode`, the flags or the schema lines.
 - `estimator.md` - ~41k words: frames, sign conventions, state vectors,
   calibration, lap timing, the card layout. Never read it whole; search the
   heading you need. If you change a frame or a sign, change it here first.

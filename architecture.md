@@ -63,7 +63,8 @@ Both radio ends use an **L-com RE905U-TM, 5 dBi omni, vertical** — car roof
 | radio frame | every 4th tick | **10 Hz** default | `RATE 40/20/10/5` from the GUI; RAM only, 10 after a reboot. Only the 25 radio channels |
 | `HUD_LOOP_PERIOD` | 100 000 µs | **10 Hz** | driver OLED (Timer4) |
 | keyframe | 1 000 ms | **1 Hz** | every radio channel, so a late-joining ground station learns slow channels |
-| backfill | — | **~33 frames/s** | SD log replayed as binary frames at the radio stride; card-read bound (SD SPI 12 MHz) |
+| backfill, last ~20 s | — | **~58 frames/s** | from a 16 kB RAM ring of replay frames; bound by the 5 000 B/s budget; works with logging off |
+| backfill, older | — | **~33 frames/s** | SD log replayed as binary frames at the radio stride; card-read bound (SD SPI 12 MHz) |
 | SD flush | 1 000 ms | 1 Hz | force-sync the write buffer |
 
 ### On the pit PC
@@ -206,7 +207,8 @@ record that every existing tool reads.
 
 Frame structure: `0xA5 0x5A` sync, then length, flags, `seq` (u32),
 `uptimeMs` (u32), a **64-bit change bitmap**, then only the channels whose raw
-value changed, then CRC16.
+value changed, then CRC16. The byte-level format, the schema handshake and the
+backfill messages are in `telemetry-framing.md`.
 
 | | bytes |
 |---|---|
@@ -269,6 +271,28 @@ firmware now starts the card at 12 MHz (`SD_SPI_HZ_DEFAULT`), so backfill
 recovers about 3.3 s of driving per second of link. `nmeaBad` during the 10 s
 fills was +3 to +18 at 8.4 MHz and up, and +118 in one 4 MHz run (an earlier
 4 MHz run gave +1); not yet explained, and worth a longer test with a real fix.
+
+**Recent gaps come from RAM** (since 2026-12-17). Every radio-stride tick is
+also encoded as a self-contained replay frame into a 16 kB ring
+(`RING_BYTES`), sent or not, so it holds the last ~20 s of driving (`ringS` on
+the heartbeat). A `FILL` whose first frame is still in the ring, at the same
+stride, is served from it (`!FILLSTART/FILLEND ...,ram`); anything older falls
+back to the card. A frame is written only if it would stall the loop for at
+most 48 B of UART drain (4 ms). Measured (bench, LPX at arm's length, 15 s of
+driving per request):
+
+| | frames/s | driving per s | `nmeaBad` per fill | fidelity |
+|---|---|---|---|---|
+| RAM, `FILLBPS` 5 000 (default) | 57.6 | 5.8 s | +0 | 150/150, values identical to live |
+| RAM, 8 000 | 71.5 | 7.1 s | +8 | 150/150 |
+| RAM, 11 000 | 76.5 | 7.7 s | +7 | 150/150 |
+| SD (older than the ring) | 31.6 | 3.2 s | +3 | 101/101, to the log's resolution |
+| RAM after a 10 s `QUIET` outage | 56.7 | 5.7 s | +0 | 99/99 of the hole |
+| RAM with logging off | 54.0 | 5.4 s | +0 | 75/75; an older gap is refused |
+
+The default budget stays at 5 000 B/s because the higher ones cost GPS
+sentences. Lowest free RAM since boot (`ramFree`, a stack-paint low-water
+mark) was 14.4 kB with the ring in place.
 
 Three things were found getting there:
 

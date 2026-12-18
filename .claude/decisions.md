@@ -10,6 +10,24 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## Recent backfill is served from a RAM ring; the SD log covers older gaps
+
+**2026-12-17 · Status: implemented, flashed, bench-tested**
+
+Backfill from the card is bound by the SD library's read speed (~33
+frames/s). The car now also keeps every radio frame of the last ~20 s as a
+self-contained replay frame in a 16 kB RAM ring, and serves a `FILL` from it
+when it can: ~58 frames/s (5.8 s of driving per second of link) at the
+unchanged 5 000 B/s budget, values identical to live, and it works with
+logging off. A dropout behind a wall or grandstand is usually inside that
+window. Older gaps still come from the card.
+
+Kept the 5 000 B/s default: 8 000 and 11 000 reached 72–77 frames/s but cost
+7–8 GPS sentences per fill. The GUI now asks for backfill even when the car is
+not logging, and reports the car's refusal for gaps older than the ring.
+Supersedes the 2026-10-02 position that a RAM ring was not worth having
+(it was sized against 40 Hz of every channel).
+
 ## SD card SPI clock is 12 MHz
 
 **2026-12-17 · Status: implemented, flashed, bench-tested**
