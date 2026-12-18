@@ -410,10 +410,25 @@ static bool radioQuiet() {
 #define RADIO_RATE_DEFAULT_HZ 10
 static uint8_t radioStride = TLM_HZ / RADIO_RATE_DEFAULT_HZ;
 
+// SD card SPI clock. The SD library's own default is 4 MHz (SPI_HALF_SPEED).
+// The SAM3X makes SCK as 84 MHz / a whole divider, and the SPI library rounds
+// a request DOWN to the next step: 21, 16.8, 14, 12, 10.5, 9.33, 8.4 MHz ...
+// (asking for 8 gives 7.64). 21 MHz is the fastest step within the SD
+// default-speed 25 MHz. Bench sweep 2026-12-17: every step from 4 to 21 MHz
+// read a 75 s log back CRC-clean; backfill went 29 -> 33 frames/s at 8.4 MHz
+// and no further above it (the library's byte-at-a-time SPI calls dominate).
+// 12 MHz is the default: all of the gain, with margin below 21.
+// "SDCLK <hz>" changes it for a test: RAM only, and it takes effect the next
+// time the card is started (LOG 0 then LOG 1).
+#define SD_SPI_HZ_DEFAULT 12000000UL
+#define SD_SPI_HZ_MAX    21000000UL
+static uint32_t sdSpiHz = SD_SPI_HZ_DEFAULT;
+static bool sdBegin() { return SD.begin(sdSpiHz, SD_CS_PIN); }
+
 // Lists one directory. Directories are reported too, so the browser can walk
 // into them: "!DIR,<name>" versus "!FILE,<name>,<size>".
 static void sdListFiles(const char* path) {
-  if (!sdReady && !SD.begin(SD_CS_PIN)) {
+  if (!sdReady && !sdBegin()) {
     Serial1.println(F("!ERR,no SD card"));
     return;
   }
@@ -543,7 +558,7 @@ static void sdEndTransfer() {
 }
 
 static void sdSendFile(const char* name) {
-  if (!sdReady && !SD.begin(SD_CS_PIN)) {
+  if (!sdReady && !sdBegin()) {
     Serial1.println(F("!ERR,no SD card"));
     return;
   }
@@ -3182,7 +3197,7 @@ static const char* calApply(const char* line) {
 }
 
 static bool calSave(void) {
-  if (!sdReady && !SD.begin(SD_CS_PIN)) return false;
+  if (!sdReady && !sdBegin()) return false;
   File f = sdCreate(DIR_CONFIG, CAL_FILE);
   if (!f) return false;
   f.println(F("# tsl_daq fusion calibration. Written by CAL SAVE; read at boot."));
@@ -3196,7 +3211,7 @@ static bool calSave(void) {
 // are in place, so a missing or partial file degrades to those rather than to
 // zeros - a zeroed triad would read every acceleration as nothing at all.
 static uint8_t calLoad(void) {
-  if (!sdReady && !SD.begin(SD_CS_PIN)) return 0;
+  if (!sdReady && !sdBegin()) return 0;
   char* cp = sdFound(DIR_CONFIG, CAL_FILE);
   if (!SD.exists(cp)) return 0;
   File f = SD.open(cp, FILE_READ);
@@ -4151,7 +4166,7 @@ static bool ctrkHeader(const char* fname) {
 // again, so a venue does not care which of the two it came from.
 static uint8_t ctrkScan(void) {
   ctrkFileN = 0;
-  if (!sdReady && !SD.begin(SD_CS_PIN)) return 0;
+  if (!sdReady && !sdBegin()) return 0;
   SD.mkdir((char*)DIR_TRACKS);
   const char* where[2] = {DIR_TRACKS, "/"};
   for (uint8_t w = 0; w < 2; w++) {
@@ -4220,7 +4235,7 @@ static bool ctrkLoad(uint8_t slot) {
   if (slot >= trackSlotN) return false;
   TrackSlot* sl = &trackSlot[slot];
   if (!sl->file[0] || sl->mapBad) return false;
-  if (!sdReady && !SD.begin(SD_CS_PIN)) return false;
+  if (!sdReady && !sdBegin()) return false;
   const uint32_t t0 = millis();
   // Dropped BEFORE the read, not after: a half-filled buffer must never be
   // reachable as a centreline. The projection would snap across the cliff
@@ -4815,7 +4830,7 @@ static bool     upTrkStaging = false;
 // it used, or nullptr.
 static const char* ctrkWriteStaged(const char* secText) {
   static char fname[13];
-  if (!sdReady && !SD.begin(SD_CS_PIN)) return nullptr;
+  if (!sdReady && !sdBegin()) return nullptr;
   const uint16_t np = upTrkWant;
   if (np < 8) return nullptr;
   // The CRC belongs in the header, so it is computed before anything is
@@ -4960,7 +4975,7 @@ static void handleTrkCommand(const char* line) {
     fn[sizeof(fn) - 1] = '\0';
     upTrkStaging = false;
     upTrkWant = upTrkHave = 0;
-    if (!(sdReady || SD.begin(SD_CS_PIN))) {
+    if (!(sdReady || sdBegin())) {
       Serial1.println(F("!ERR,TRK CLEAR no card"));
       return;
     }
@@ -5631,7 +5646,7 @@ bool bestSavePending = false;
 char bestTrackName[20] = "";
 
 static bool bestSave() {
-  if (!sdReady && !SD.begin(SD_CS_PIN)) return false;
+  if (!sdReady && !sdBegin()) return false;
   if (refBestCount == 0 || bestLapMs == 0) return false;
   File f = sdCreate(DIR_CONFIG, BEST_FILE);
   if (!f) return false;
@@ -5660,7 +5675,7 @@ static bool bestSave() {
 // Chuckwalla lap loaded at the testbed would produce a confident delta against
 // a lap that never happened here.
 static bool bestLoad() {
-  if (!sdReady && !SD.begin(SD_CS_PIN)) return false;
+  if (!sdReady && !sdBegin()) return false;
   char* bp = sdFound(DIR_CONFIG, BEST_FILE);
   if (!SD.exists(bp)) return false;
   File f = SD.open(bp, FILE_READ);
@@ -6711,7 +6726,7 @@ void handleSketchCommand(const char* line) {
       strncasecmp(line, "RMDIR ", 6) == 0 || strncasecmp(line, "REN ", 4) == 0 ||
       strncasecmp(line, "MV ", 3) == 0) {
 
-    if (!sdReady && !SD.begin(SD_CS_PIN)) {
+    if (!sdReady && !sdBegin()) {
       Serial1.println(F("!ERR,no SD card"));
       return;
     }
@@ -6804,6 +6819,23 @@ void handleSketchCommand(const char* line) {
                                : v > FILL_BPS_MAX ? FILL_BPS_MAX : v);
     Serial1.print(F("!FILLBPS,"));
     Serial1.println(fillBps);
+    return;
+  }
+  // "SDCLK <hz>" sets the SD SPI clock for the next card start; bare "SDCLK"
+  // reports it. Replies the requested and the real clock (84 MHz / divider).
+  if (strncasecmp(line, "SDCLK", 5) == 0) {
+    uint32_t hz = (uint32_t)strtoul(line + 5, nullptr, 10);
+    if (hz) {
+      if (hz < 400000UL) hz = 400000UL;
+      if (hz > SD_SPI_HZ_MAX) hz = SD_SPI_HZ_MAX;
+      sdSpiHz = hz;
+    }
+    const uint32_t div = (sdSpiHz >= F_CPU / 2) ? 2 : (F_CPU / (sdSpiHz + 1)) + 1;
+    Serial1.print(F("!SDCLK,"));
+    Serial1.print(sdSpiHz);
+    Serial1.print(',');
+    Serial1.print(F_CPU / div);
+    Serial1.println(sdReady ? F(",restart logging to apply") : F(""));
     return;
   }
   // "RATE <hz>" sets the live radio rate: 40, 20, 10 or 5. Anything else is
@@ -7028,7 +7060,7 @@ void handleSketchCommand(const char* line) {
         Serial1.println(sdLogFileName);     // already running; report the file
         return;
       }
-      if (!SD.begin(SD_CS_PIN)) {
+      if (!sdBegin()) {
         Serial1.println(F("!LOG,0,no card"));
         return;
       }
@@ -7161,7 +7193,7 @@ void setup() {
   // Every start - boot included - opens a NEW file via sdOpenNewLogFile(), so a
   // power cycle never appends to the previous session's log.
   Serial.println(F("Initializing SD card..."));
-  if (SD.begin(SD_CS_PIN) && sdOpenNewLogFile()) {
+  if (sdBegin() && sdOpenNewLogFile()) {
     sdReady = true;
     sdLastFlushMillis = millis();
     Serial.print(F("SD logging to "));

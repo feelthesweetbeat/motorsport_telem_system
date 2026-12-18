@@ -10,6 +10,21 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## SD card SPI clock is 12 MHz
+
+**2026-12-17 · Status: implemented, flashed, bench-tested**
+
+The SD library defaults to 4 MHz. A bench sweep of 4, 8.4, 12, 16.8 and
+21 MHz (the SAM3X steps are 84 MHz / an integer) read a 75 s log back
+CRC-clean at every speed, with no write errors. Backfill went from 29 to
+33 frames/s at 8.4 MHz and no further above that, because the library's
+byte-at-a-time SPI calls dominate. The owner chose **12 MHz**: all of the gain,
+with margin below the 21 MHz that also passed. `SDCLK <hz>` overrides it in RAM
+for a test.
+
+Not done: a DMA-based SD library, which could be several times faster but
+would replace the library that writes the logs.
+
 ## Radio carries 25 channels at 10 Hz; backfill is binary; the SD log keeps everything at 40 Hz
 
 **2026-12-17 · Status: implemented, flashed, bench-tested**
@@ -34,7 +49,8 @@ every channel at 40 Hz.**
 
 Rejected: deleting channels from the schema (breaks every stored id). Also
 rejected for now: raising the SD SPI clock to speed backfill further, because
-it changes logging itself and depends on the wiring.
+it changes logging itself and depends on the wiring. (Reversed the same day
+after a bench sweep: see "SD card SPI clock is 12 MHz" above.)
 
 ## Phone display will replace the HUD — direction set, code not removed
 

@@ -63,7 +63,7 @@ Both radio ends use an **L-com RE905U-TM, 5 dBi omni, vertical** — car roof
 | radio frame | every 4th tick | **10 Hz** default | `RATE 40/20/10/5` from the GUI; RAM only, 10 after a reboot. Only the 25 radio channels |
 | `HUD_LOOP_PERIOD` | 100 000 µs | **10 Hz** | driver OLED (Timer4) |
 | keyframe | 1 000 ms | **1 Hz** | every radio channel, so a late-joining ground station learns slow channels |
-| backfill | — | **~28 frames/s** | SD log replayed as binary frames at the radio stride; card-read bound |
+| backfill | — | **~33 frames/s** | SD log replayed as binary frames at the radio stride; card-read bound (SD SPI 12 MHz) |
 | SD flush | 1 000 ms | 1 Hz | force-sync the write buffer |
 
 ### On the pit PC
@@ -244,13 +244,33 @@ Measured on the bench, 2026-12-17 (LPX pair, arm's length):
 |---|---|---|
 | Live, 10 Hz | — | **~50 B/frame, ~500 B/s** |
 | Live, 40 Hz, radio channels only | 65 B/frame, 2 606 B/s | 42 B/frame, 1 671 B/s |
-| Backfill | 10 lines/s of 245 B = **0.25 s of driving per s** | **~28 frames/s = 2.8 s of driving per s** |
+| Backfill | 10 lines/s of 245 B = **0.25 s of driving per s** | **~28 frames/s = 2.8 s of driving per s** (SD SPI 4 MHz); ~33 = 3.3 s at 12 MHz, below |
 | Backfill fidelity | — | 300/300 frames at budgets 5 000, 8 000 and 11 000 B/s; every replayed frame equals the live one with the same `seq` to the channel's resolution |
 
 **Backfill is bound by reading the card, not by the radio**: about 1.4 ms per
 245-byte line with the SD library at its default 4 MHz SPI clock
-(`SPI_HALF_SPEED`), so raising `FILLBPS` changes nothing. Three things were
-found getting there:
+(`SPI_HALF_SPEED`), so raising `FILLBPS` changes nothing.
+
+**SD SPI clock sweep** (2026-12-17, `SDCLK`, the same card and wiring; a 75 s
+log written at each speed, then read back by a 10 Hz backfill):
+
+| SD clock | lines read back CRC-clean | backfill | card read per line |
+|---|---|---|---|
+| 4 MHz (library default) | 2857 / 2857 | 29.1 frames/s | 1.46 ms |
+| 8.4 MHz | 2869 / 2869 | 33.3 frames/s | 1.15 ms |
+| **12 MHz (default since)** | 2877 / 2877 | 33.0 frames/s | 1.09 ms |
+| 16.8 MHz | 2881 / 2881 | 32.8 frames/s | 1.06 ms |
+| 21 MHz | 2885 / 2885 | 31.7 frames/s | 1.01 ms |
+
+Every speed was clean. The gain stops at 8.4 MHz because the SD library moves
+one byte per `SPI.transfer()` call, and that software overhead does not shrink
+with the clock; only a DMA-based library would move it much further. The
+firmware now starts the card at 12 MHz (`SD_SPI_HZ_DEFAULT`), so backfill
+recovers about 3.3 s of driving per second of link. `nmeaBad` during the 10 s
+fills was +3 to +18 at 8.4 MHz and up, and +118 in one 4 MHz run (an earlier
+4 MHz run gave +1); not yet explained, and worth a longer test with a real fix.
+
+Three things were found getting there:
 
 1. `fillLineSeq()` read the **last** field before `*CRC` as the sequence. That
    stopped being `seq` when the fused and lap columns were appended after it,

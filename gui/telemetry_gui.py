@@ -136,10 +136,10 @@ DEFAULT_RADIO_HZ = 10
 # Reconnect backfill limits.
 #
 # The car replays a gap from its SD log as binary frames at the live stride.
-# Measured on the bench (2026-12-17): ~28 frames/s, limited by reading the
-# card, not the radio - so at 10 Hz a second of link recovers ~2.8 s of
-# driving (the old ASCII replay managed 0.25 s). Ten minutes offline is about
-# 3.5 minutes to fetch; beyond that, skip and say so.
+# Measured on the bench (2026-12-17): ~33 frames/s with the SD card at 12 MHz,
+# limited by reading the card, not the radio - so at 10 Hz a second of link
+# recovers ~3.3 s of driving (the old ASCII replay managed 0.25 s). Ten
+# minutes offline is about 3 minutes to fetch; beyond that, skip and say so.
 RESUME_MAX_BACKFILL_S = 600.0
 # Tolerance before a falling sequence number is read as a car restart rather
 # than ordinary out-of-order arrival.
@@ -2005,7 +2005,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             "When the link recovers, ask the car to re-send the frames that "
             "were lost. Served from its SD log at the radio rate, paced so "
             "live telemetry keeps priority; at 10 Hz a second of link "
-            "recovers about 2.8 s of driving.")
+            "recovers about 3 s of driving.")
         view_form.addRow(self.backfill_cb)
         self.link_label = QtWidgets.QLabel("link: idle")
         self.link_label.setStyleSheet("color:#909090;")

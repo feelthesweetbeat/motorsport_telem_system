@@ -151,7 +151,9 @@ Gotchas from the datasheet:
 
 ### Storage — Adafruit microSD breakout
 
-SPI via the ICSP header, CS → **D4**. Write buffer force-synced every 1000 ms.
+SPI via the ICSP header, CS → **D4**, clocked at **12 MHz** (since 2026-12-17;
+4 to 21 MHz all bench-tested clean on this wiring, `architecture.md` has the
+sweep). Write buffer force-synced every 1000 ms.
 Card layout is `/TRACKS`, `/CONFIG`, `/LOGS`; reads fall back to the card root,
 writes never do.
 
