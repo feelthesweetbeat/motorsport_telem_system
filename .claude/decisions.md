@@ -10,6 +10,20 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## Backfill budget 7 000 B/s; replay never blocks the UART
+
+**2026-12-21 · Status: implemented, flashed, bench-tested**
+
+The project owner wants backfill as fast as it can go. The card stopped being
+the limit once the log queue landed; the 5 000 B/s budget was, and it could
+not rise because a replay frame written into a full TX ring blocked the loop
+and lost GPS sentences. Replay frames are now written only when they fit the
+TX ring and will have drained before the next live frame, from every loop
+pass. Card backfill at 10 Hz: 92 frames/s at 7 000, 104 at 8 000, no GPS or
+live loss. At 9 000 and above the LPX link drops frames, live ones included,
+so the default is 7 000 for margin against retries at the track. Supersedes
+the 5 000 default in the RAM-ring entry below.
+
 ## Backfill covers the newest 54 minutes, newest gap first
 
 **2026-12-20 · Status: implemented, flashed, bench-tested**
@@ -60,7 +74,8 @@ logging off. A dropout behind a wall or grandstand is usually inside that
 window. Older gaps still come from the card.
 
 Kept the 5 000 B/s default: 8 000 and 11 000 reached 72–77 frames/s but cost
-7–8 GPS sentences per fill. The GUI now asks for backfill even when the car is
+7–8 GPS sentences per fill. (The default is **superseded by** "Backfill
+budget 7 000 B/s", 2026-12-21.) The GUI now asks for backfill even when the car is
 not logging, and reports the car's refusal for gaps older than the ring.
 Supersedes the 2026-10-02 position that a RAM ring was not worth having
 (it was sized against 40 Hz of every channel).

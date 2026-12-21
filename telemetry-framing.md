@@ -221,8 +221,9 @@ and the latest data is what matters on the pit wall. It answers:
 or `!ERR,<reason>` if it cannot (for example `no log to backfill from`, or
 `requested frames are older than the index`: the card's index is a moving
 window of the newest ~54 min of the log). `NOFILL` cancels. `FILLBPS <n>`
-sets the byte budget the replay may use (default 5000 B/s), so live frames
-keep priority.
+sets the byte budget the replay may use (default 7000 B/s; past about
+8500 the LPX link drops frames). Replay frames are written only when the UART
+can take them without delaying the next live frame, so live keeps priority.
 
 **Replay frames** use the same frame format with `REPLAY | KEY` set and the
 stride in the high nibble:

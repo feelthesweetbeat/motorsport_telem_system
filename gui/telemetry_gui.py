@@ -137,11 +137,11 @@ DEFAULT_RADIO_HZ = 10
 # Reconnect backfill limits.
 #
 # The car replays a gap from its SD log as binary frames at the live stride.
-# Measured on the bench (2026-12-17): ~33 frames/s with the SD card at 12 MHz,
-# limited by reading the card, not the radio - so at 10 Hz a second of link
-# recovers ~3.3 s of driving (the old ASCII replay managed 0.25 s). A gap in
-# the last ~20 s comes from the car's RAM instead: ~58 frames/s, ~5.8 s per s.
-# Ten minutes offline is about 3 minutes to fetch; beyond that, skip and say so.
+# Measured on the bench (2026-12-21): ~92 frames/s from the SD card at the
+# car's 7000 B/s budget - so at 10 Hz a second of link recovers ~9 s of
+# driving (the old ASCII replay managed 0.25 s). A gap in the last ~20 s comes
+# from the car's RAM instead: ~78 frames/s. Ten minutes offline is about a
+# minute to fetch; beyond that, skip and say so.
 RESUME_MAX_BACKFILL_S = 600.0
 # Tolerance before a falling sequence number is read as a car restart rather
 # than ordinary out-of-order arrival.

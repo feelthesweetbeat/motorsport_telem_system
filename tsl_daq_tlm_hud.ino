@@ -270,7 +270,12 @@ void freqFlag_main() {
   execute_main = true;
 }
 
+// When the telemetry timer last fired: the fill pump times its writes so the
+// UART is empty again before the next live frame (see fillTxOk).
+volatile uint32_t tlmTickUs = 0;
+
 void freqFlag_tlm() {
+  tlmTickUs = micros();
   execute_tlm = true;
 }
 
@@ -1475,19 +1480,21 @@ static float ringSpanS() {
 // second, 0.25 s before) at any budget from 5000 to 11000, 300/300 frames
 // every time. The budget does not bind: reading the card does, about 1.4 ms
 // per 245-byte line with the SD library at its default 4 MHz SPI clock, so
-// the 4 ms tick budget below sets the pace. That budget also yields to the
-// GPS (see fillService), which is why it cannot simply be raised. With the
-// card at 12 MHz: ~33 frames/s. A gap still in the RAM ring is not card-bound:
-// measured 58 frames/s at 5000 B/s with nmeaBad +0, 72-77 at 8000-11000 but
-// nmeaBad +7-8 per fill, so the default stays 5000.
+// a 4 ms tick budget set the pace. With the card at 12 MHz: ~33 frames/s, and
+// ~54 after the log queue. Budgets above 5000 then cost GPS sentences (nmeaBad
+// +7-8 per fill), because a frame written into a full TX ring blocked the loop.
+//
+// Since 2026-12-21 the fill never blocks (fillTxOk) and runs every loop pass
+// (fillPump). Measured, 10 Hz from the card: 65 frames/s at 5000, 92 at 7000,
+// 104 at 8000, nmeaBad +0 and no live frame lost. At 9000 and above the LPX
+// link itself drops frames, live ones included: with no flow control the
+// radio, not the 11.5 kB/s UART, is the ceiling. 7000 leaves margin for MAC
+// retries on a weak link at the track.
 #define FILL_TICK_DIVISOR    4        // ASCII fallback (TLM_BINARY 0) only
-#define FILL_BPS_DEFAULT  5000        // backfill bytes per second on the radio
+#define FILL_BPS_DEFAULT  7000        // backfill bytes per second on the radio
 #define FILL_BPS_MIN       500
 #define FILL_BPS_MAX     11000        // 115200 baud is 11.5 kB/s, live included
-// Card time per tick. Reading the log is the other cost: at a stride of 4,
-// four 245-byte lines are read per frame sent.
-#define FILL_TICK_BUDGET_US 4000
-// How long a fill read waits for a busy card before giving the tick up.
+// How long a fill read waits for a busy card before giving the pass up.
 #define FILL_BUSY_WAIT_US   2000
 static uint16_t fillBps = FILL_BPS_DEFAULT;
 
@@ -1551,6 +1558,9 @@ static int32_t  fillTokens = 0;       // byte budget, refilled each tick
 // is read is skipped.
 static uint8_t  fillBuf[512];
 static uint16_t fillBufN = 0, fillBufPos = 0;
+// The next card frame, read and encoded ahead while the UART drains.
+static uint8_t  fillPend[256];
+static uint16_t fillPendN = 0;
 
 // Next line of the log into `line`, without CR/LF. -1 at end of file.
 static int fillReadLine(char* line, uint16_t cap) {
@@ -1609,6 +1619,7 @@ static void fillEnd(const __FlashStringHelper* why) {
   }
   fillActive = false;
   fillFromRam = false;
+  fillPendN = 0;
 }
 
 // Pull the sequence number out of a stored line: field 22 counting from the
@@ -1807,18 +1818,38 @@ static bool fillLineToRaw(char* line, uint32_t* raw, uint64_t* bitmap,
 // the live stream keeps its bandwidth - catching up must never cost us the
 // present.
 #if TLM_BINARY
-// Lets a frame go out if it would block the loop for at most this many bytes
-// of UART drain (48 B = 4 ms at 115200). The Due's TX ring is 128 B, so
-// insisting on room for the whole frame would cap replay at one frame a tick;
-// writing blindly could stall the loop past the GPS ring's 11 ms.
-#define FILL_TX_SLACK 48
+// Whether a replay frame of `wire` bytes may go on Serial1 now.
+//
+// Two rules. It must fit the TX ring whole, so the write never blocks the
+// loop. A blocking write is what used to cost GPS sentences at budgets above
+// 5000 B/s: the loop sat in Serial1.write() while the GPS's 128-byte ring
+// overflowed. And the ring must have drained by the time the next live frame
+// is due, so backfill never delays the present. The Due's TX ring is only
+// 128 B, which is why fillPump() runs on every loop pass and not once a tick:
+// it tops the ring up as it drains.
+#define SERIAL1_US_PER_BYTE 87     // 10 bits at 115200
+#define FILL_LIVE_MARGIN_US 1000
+static bool fillTxOk(uint16_t wire) {
+  const int room = Serial1.availableForWrite();
+  if (room < (int)wire) return false;
+  if (execute_tlm) return false;            // a tick is waiting to run: maybe a live one
+  const uint32_t ticksToLive = radioStride - (tlmSeq % radioStride);
+  const uint32_t liveIn = ticksToLive * TLM_LOOP_PERIOD;
+  const uint32_t since = micros() - tlmTickUs;
+  if (since >= liveIn) return false;
+  const uint32_t queued = (uint32_t)(SERIAL_BUFFER_SIZE - 1 - room) + wire;
+  return queued * SERIAL1_US_PER_BYTE + FILL_LIVE_MARGIN_US < liveIn - since;
+}
 
-// The RAM ring side of fillService(): no card, so the byte budget and the
-// UART set the pace.
-static void fillServiceRam() {
+// Card time per loop pass, for reading ahead the next frame.
+#define FILL_PASS_BUDGET_US 2000
+
+// The RAM ring side of fillPump(): no card, so the byte budget and the UART
+// set the pace.
+static void fillPumpRam() {
   static uint8_t buf[256];
   const uint32_t t0 = micros();
-  while (fillTokens > 0 && (uint32_t)(micros() - t0) < FILL_TICK_BUDGET_US) {
+  while (fillTokens > 0 && (uint32_t)(micros() - t0) < FILL_PASS_BUDGET_US) {
     // Overwritten while we were sending: skip to the oldest record held.
     // The frames lost that way stay a gap and the ground station asks again.
     if ((int32_t)(fillRamPos - ringTail) < 0) fillRamPos = ringTail;
@@ -1827,8 +1858,7 @@ static void fillServiceRam() {
     const uint16_t n = ringLen(fillRamPos);
     if (seq > fillTo) { fillEnd(F("done")); return; }
     if (seq >= fillFrom) {
-      if (Serial1.availableForWrite() + FILL_TX_SLACK < (int)n + 4) break;
-      readGpsSerial();
+      if (!fillTxOk(n + 4)) return;
       for (uint16_t i = 0; i < n; i++) buf[i] = ringAt(fillRamPos + i);
       binWriteWire(Serial1, buf, n, crc16(buf, n));
       fillTokens -= (int32_t)n + 4;
@@ -1837,49 +1867,40 @@ static void fillServiceRam() {
     fillRamPos += n;
   }
 }
-#endif
 
-static void fillService() {
-#if TLM_BINARY
-  if (fillActive && fillFromRam) {
-    const int32_t perTick = (int32_t)(fillBps / TLM_HZ);
-    fillTokens += perTick;
-    if (fillTokens > 2 * perTick) fillTokens = 2 * perTick;
-    if (tlmPaused || radioQuiet()) return;
-    fillServiceRam();
-    return;
-  }
-#endif
-  if (!fillActive || !fillFile) return;
-#if TLM_BINARY
-  // Paced by bytes: each tick adds this tick's share of fillBps, and frames go
-  // out while there is budget for one. Capped at two ticks' worth so a pause
-  // (a radio QUIET, a slow card) does not bank a burst the radio cannot take.
-  const int32_t perTick = (int32_t)(fillBps / TLM_HZ);
-  fillTokens += perTick;
-  if (fillTokens > 2 * perTick) fillTokens = 2 * perTick;
-  if (tlmPaused || radioQuiet()) return;
-  const uint32_t t0 = micros();
+
+// The card side: read lines into fillPend, send it when fillTxOk allows.
+static void fillPumpCard() {
   static char line[TLM_MSG_LEN];
-  static uint8_t buf[256];
-  while (fillTokens > 0 && (uint32_t)(micros() - t0) < FILL_TICK_BUDGET_US) {
+  const uint32_t t0 = micros();
+  while (fillTokens > 0 && (uint32_t)(micros() - t0) < FILL_PASS_BUDGET_US) {
+    if (fillPendN) {
+      if (!fillTxOk(fillPendN + 4)) return;
+      const uint32_t tp = micros();
+      binWriteWire(Serial1, fillPend, fillPendN, crc16(fillPend, fillPendN));
+      fillTokens -= (int32_t)fillPendN + 4;   // + sync and CRC
+      fillSent++;
+      fillPendN = 0;
+      fillUsParse += micros() - tp;
+      continue;
+    }
     // The GPS comes first. Its ring is 128 B (11 ms at 115200) and the
     // receiver stops draining while a sentence waits to be parsed, so a
-    // GGA+RMC burst landing during a long fill tick overflowed it: measured
+    // GGA+RMC burst landing during a long fill overflowed it: measured
     // nmeaBad +38 in 11 s of backfill against +1 without. Drain between
     // lines, and give the loop back once the ring is half full.
     readGpsSerial();
-    if (Serial2.available() > SERIAL_BUFFER_SIZE / 2) break;
+    if (Serial2.available() > SERIAL_BUFFER_SIZE / 2) return;
     // A busy card would make the next block read wait out its programming
-    // time (see "Log queue"); try again on a later tick instead. Checked
+    // time (see "Log queue"); try again on a later pass instead. Checked
     // whenever the line MIGHT run past the buffer, not only when it is empty:
     // a line straddling two blocks reads the second one mid-line, and testing
     // only at an empty buffer let that wait 92-127 ms (measured 2026-12-20).
     // A short busy - the card programming the block the log queue just wrote -
     // is waited out (up to FILL_BUSY_WAIT_US); only a long one, the card's
-    // housekeeping, gives the tick up. Giving it up on ANY busy cut the 10 Hz
+    // housekeeping, gives the pass up. Giving it up on ANY busy cut the 10 Hz
     // backfill from 33 to 7 frames/s.
-    if ((uint16_t)(fillBufN - fillBufPos) < sizeof(line) && !sdIdleWithin(FILL_BUSY_WAIT_US)) break;
+    if ((uint16_t)(fillBufN - fillBufPos) < sizeof(line) && !sdIdleWithin(FILL_BUSY_WAIT_US)) return;
     const uint32_t tr = micros();
     int n = fillReadLine(line, sizeof(line));
     fillUsRead += micros() - tr;
@@ -1905,15 +1926,32 @@ static void fillService() {
     // previous replay, so one lost frame costs one frame and nothing else.
     const uint8_t flags = BIN_FLAG_REPLAY | BIN_FLAG_KEY |
         (uint8_t)((fillStride - 1) << BIN_FLAG_STRIDE_SHIFT);
-    uint16_t bn = binEncode(buf, raw, bitmap, frameSeq, uptimeMs, flags);
-    // Serial1 only: the request came from the radio, not the phone.
-    binWriteWire(Serial1, buf, bn, crc16(buf, bn));
-    fillTokens -= (int32_t)bn + 4;                // + sync and CRC
-    fillSent++;
+    fillPendN = binEncode(fillPend, raw, bitmap, frameSeq, uptimeMs, flags);
     fillUsParse += micros() - tp;
   }
+}
+
+// Called on every loop pass: sends replay frames as the UART has room.
+static void fillPump() {
+  if (!fillActive || tlmPaused || radioQuiet()) return;
+  if (fillFromRam) fillPumpRam();
+  else if (fillFile) fillPumpCard();
+}
+#endif
+
+static void fillService() {
+#if TLM_BINARY
+  // Paced by bytes: each tick adds this tick's share of fillBps, and
+  // fillPump() sends frames, on every loop pass, while there is budget for
+  // one. Capped at two ticks' worth so a pause (a radio QUIET, a slow card)
+  // does not bank a burst the radio cannot take.
+  if (!fillActive) return;
+  const int32_t perTick = (int32_t)(fillBps / TLM_HZ);
+  fillTokens += perTick;
+  if (fillTokens > 2 * perTick) fillTokens = 2 * perTick;
   return;
 #endif
+  if (!fillActive || !fillFile) return;
   static uint8_t tick = 0;
   if (++tick < FILL_TICK_DIVISOR) return;
   tick = 0;
@@ -7756,6 +7794,11 @@ void loop() {
   // Queued log lines onto the card, while it is idle
   STALL_T("sdPump", logPump(false));
 
+#if TLM_BINARY
+  // Backfill frames as the UART has room (see fillTxOk).
+  STALL_T("fill", fillPump());
+#endif
+
   // Ground-station commands straight off the radio link: flags, pit board,
   // shutdown, and the SD commands LIST / GET <name>. Accumulated into a line so
   // commands can carry an argument; a bare single character still works because
@@ -8081,7 +8124,7 @@ void loop() {
     }
     stallNote("csvFormat", micros() - fmtT0);
 
-    STALL_T("fill", fillService());    // opportunistic catch-up, bounded per tick
+    fillService();                     // backfill byte budget (ASCII: one line)
     STALL_T("venue", venueService());  // the venue names, one line per 4 ticks
 
     // Deferred best-lap write. One per tick at most, and never at the instant

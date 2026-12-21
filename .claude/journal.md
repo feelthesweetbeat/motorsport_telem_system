@@ -10,6 +10,10 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-21
+
+Committed and pushed the 2026-12-20 work. Backfill was bound by its 5 000 B/s budget, not the card; higher budgets had cost GPS sentences because replay writes blocked on a full UART. Replay now writes only when the TX ring has room and live will not be delayed, from every loop pass. Card backfill at 10 Hz: 92 frames/s at the new 7 000 default (104 at 8 000), no GPS or live loss. The LPX link drops frames from 9 000 up, so that is the ceiling.
+
 ## 2026-12-20
 
 Traced the relay soak's once-a-minute stall to SD card housekeeping (120-135 ms busy) blocking the loop. Added an 8 kB RAM log queue and a lazy-busy SD library patch, now vendored. No SD stalls since. Read-back found and fixed three faults: downloads cut at the last synced block, a backfill index frozen after 54 min (now a moving window), and over-strict busy checks; card backfill 54 frames/s, newest gap first. Fixed the Radios panel saving the pit radio in API mode; the GUI repairs it on connect. IMU I2C wedges (~0.8 s) remain.

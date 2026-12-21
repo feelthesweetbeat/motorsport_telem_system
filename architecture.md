@@ -63,8 +63,8 @@ Both radio ends use an **L-com RE905U-TM, 5 dBi omni, vertical** — car roof
 | radio frame | every 4th tick | **10 Hz** default | `RATE 40/20/10/5` from the GUI; RAM only, 10 after a reboot. Only the 25 radio channels |
 | `HUD_LOOP_PERIOD` | 100 000 µs | **10 Hz** | driver OLED (Timer4) |
 | keyframe | 1 000 ms | **1 Hz** | every radio channel, so a late-joining ground station learns slow channels |
-| backfill, last ~20 s | — | **~58 frames/s** | from a 16 kB RAM ring of replay frames; bound by the 5 000 B/s budget; works with logging off |
-| backfill, older | — | **~54 frames/s** | SD log replayed as binary frames at the radio stride (33 before the log queue, 2026-12-20); the last ~54 min only, a moving index window; the GUI asks for the newest gap first |
+| backfill, last ~20 s | — | **~78 frames/s** | from a 16 kB RAM ring of replay frames; bound by the 7 000 B/s budget; works with logging off |
+| backfill, older | — | **~92 frames/s** | SD log replayed as binary frames at the radio stride (54 before the non-blocking fill pump, 33 before the log queue); the last ~54 min only, a moving index window; the GUI asks for the newest gap first |
 | SD flush | 1 000 ms | 1 Hz | force-sync the write buffer, when the card is idle (log queue, below) |
 
 ### On the pit PC
@@ -237,8 +237,9 @@ its gaps in the windows when the car is in sight:
   `analogIn` and the car-health ids 23–30. The live tab greys them out.
 - **Backfill is binary.** Each stored CSV line is re-encoded as a
   self-contained radio frame (~81 B, `REPLAY|KEY`), every stride'th line only,
-  paced by a byte budget (`FILLBPS`, default 5 000 B/s) and a 4 ms-per-tick
-  card budget that yields to the GPS.
+  paced by a byte budget (`FILLBPS`, default 7 000 B/s since 2026-12-21,
+  5 000 before) and sent only as the UART has room (below, "Non-blocking fill
+  pump"); card reads yield to the GPS.
 
 Measured on the bench, 2026-12-17 (LPX pair, arm's length):
 
@@ -290,8 +291,9 @@ driving per request):
 | RAM after a 10 s `QUIET` outage | 56.7 | 5.7 s | +0 | 99/99 of the hole |
 | RAM with logging off | 54.0 | 5.4 s | +0 | 75/75; an older gap is refused |
 
-The default budget stays at 5 000 B/s because the higher ones cost GPS
-sentences. Lowest free RAM since boot (`ramFree`, a stack-paint low-water
+The default budget stayed at 5 000 B/s because the higher ones cost GPS
+sentences (superseded 2026-12-21: the fill no longer blocks on the UART, and
+the default is 7 000). Lowest free RAM since boot (`ramFree`, a stack-paint low-water
 mark) was 14.4 kB with the ring in place.
 
 Three things were found getting there:
@@ -368,6 +370,34 @@ found and fixed getting there:
    only a long busy. **10 Hz backfill from the card: 53.7 frames/s**, up from 33
    (probably because the old blocking `println()` no longer eats the loop's
    time; not separately measured).
+
+**Non-blocking fill pump** (2026-12-21). The card was no longer the limit: a
+5.7 s fill spent about 1 s of CPU. The 5 000 B/s budget was, and raising it
+cost GPS sentences because a replay frame written into the full 128-byte
+Serial1 TX ring blocked `loop()` while the GPS ring overflowed. Now a frame
+is written only if it fits the TX ring whole and the ring will have drained
+before the next live frame is due (`fillTxOk`), and the fill runs on every
+loop pass rather than once a tick, topping the ring up as it drains. The card
+side reads the next frame ahead while the UART drains. Measured (bench, LPX at
+arm's length, 10 Hz, 600 frames = 60 s of driving from the card, 100 from RAM):
+
+| `FILLBPS` | card | RAM | `nmeaBad` | live frames lost |
+|---|---|---|---|---|
+| 5 000 | 65 frames/s (300/300) | 55 | +0 | 0 |
+| **7 000 (default)** | **91–92** (600/600, twice) | 78 | +0 | 0 |
+| 8 000 | 104 (600/600, twice) | 76 | +0 | 0 |
+| 9 000 | 540/600, `!FILLEND` lost | — | +0 | 1 |
+| 10 000 | 455/600 | — | +0 | 4 |
+| 11 000 | 267/300 | 90 | +0 | 0 |
+
+**The radio link, not the UART, is the ceiling: between 8 000 and 9 000 B/s**
+of replay plus ~500 B/s live, well under the 11.5 kB/s of 115200 baud. Past it
+the car still sends every frame and the LPX, with no flow control, drops them,
+live frames included. The default is 7 000 for margin, because MAC retries on
+a weak link at the track will lower that ceiling; this is a bench figure only.
+At 92 frames/s a second of link recovers 9.2 s of driving. Reading the 3 of 4
+lines the stride skips costs ~2.4 ms per frame sent, about 22% of the time at
+this rate, so it is not the limit yet.
 
 The same probe caught the other loop stall: an IMU I2C wedge at 72 s held
 `loop()` for ~0.8 s before the recovery freed the bus (`imuRecov` +1; 9 in an
