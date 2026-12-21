@@ -29,6 +29,11 @@ How a session works, and why:
   they apply, so the car is told everything before anything takes effect. Then
   the pit follows locally, which cannot fail for radio reasons.
 - WR wears flash (10,000 cycles per Digi), so only changed values are written.
+- WR saves every current value, AP included, so a pit write queues AP=0 before
+  its WR. Before 2026-12-20 it did not, and saving a pit setting left the pit
+  radio booting in API mode. As a backstop the live reader checks what the pit
+  radio sends on connect and, if it is API frames, puts it back in transparent
+  mode and saves that (`looks_like_api`, `force_transparent`).
 
 Measured on the bench, 2026-12-15: remote AT to the car FAILED (status 4,
 transmission failure) while the car radio was broadcasting a continuous
@@ -145,6 +150,54 @@ class XBeeError(Exception):
 def _frame(payload):
     return (bytes([0x7E, len(payload) >> 8, len(payload) & 0xFF]) + payload
             + bytes([0xFF - (sum(payload) & 0xFF)]))
+
+
+def looks_like_api(data, need=3):
+    """True if `data` holds `need` back-to-back, checksum-valid API receive
+    frames (0x90): the pit radio is in API mode, not transparent.
+
+    Back to back means each frame starts exactly where the previous one ended.
+    Car telemetry in transparent mode can contain a 0x7E and even pass one
+    checksum by chance, but three consecutive frames that chain exactly do not
+    happen by chance.
+    """
+    i = data.find(b"\x7e")
+    while 0 <= i:
+        j, run = i, 0
+        while j + 3 <= len(data) and data[j] == 0x7E:
+            n = (data[j + 1] << 8) | data[j + 2]
+            if n == 0 or j + 4 + n > len(data):
+                break
+            p = data[j + 3:j + 3 + n]
+            if p[0] != 0x90 or (sum(p) + data[j + 3 + n]) & 0xFF != 0xFF:
+                break
+            run += 1
+            if run >= need:
+                return True
+            j += 4 + n
+        i = data.find(b"\x7e", i + 1)
+    return False
+
+
+def force_transparent(ser):
+    """Put the radio on `ser` into transparent mode and SAVE it: +++, ATAP0,
+    ATWR, ATCN. Each step must answer OK. True on success.
+
+    One flash write; only called when the radio was seen in API mode.
+    """
+    def at(cmd, secs=1.5):
+        ser.write(cmd)
+        ser.flush()
+        buf, t0 = b"", time.time()
+        while time.time() - t0 < secs:
+            buf += ser.read(ser.in_waiting or 1)
+            if b"OK\r" in buf:
+                return True
+        return False
+    time.sleep(1.1)                       # GT: silence before +++
+    if not at(b"+++", 2.5):
+        return False
+    return at(b"ATAP0\r") and at(b"ATWR\r") and at(b"ATCN\r")
 
 
 class ApiSession:
@@ -423,6 +476,13 @@ def write_radios(ser, current, wanted, log=None):
                         cmd, STATUS_TEXT.get(st, st),
                         " - the car has ALREADY changed; fix the pit to match"
                         if todo["car"] else ""))
+            # WR saves EVERY current value, and inside this session AP is 1:
+            # without this queued AP=0 the pit radio saved API mode and booted
+            # in it from then on (found 2026-12-20). Queued, so the session
+            # keeps working; the AP=0 frame on the way out applies it.
+            st, _ = s.local("AP", b"\x00", apply=False)
+            if st != 0:
+                raise XBeeError("pit AP=0 could not be queued - nothing saved")
             st, _ = s.local("WR")
             if st != 0:
                 raise XBeeError("pit WR failed")

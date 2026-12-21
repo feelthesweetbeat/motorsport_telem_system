@@ -458,6 +458,16 @@ static uint32_t logPos = 0;      // file offset the next queued byte will have
 static uint32_t logQDropped = 0; // lines refused because the queue was full
 static uint32_t logQPeak = 0;    // most bytes ever waiting
 
+// True once the card is idle, polling for at most `us`; false if it is still
+// busy then (housekeeping, which runs 100+ ms - not worth waiting out).
+static bool sdIdleWithin(uint32_t us) {
+  const uint32_t t0 = micros();
+  while (SD.cardBusy()) {
+    if ((uint32_t)(micros() - t0) >= us) return false;
+  }
+  return true;
+}
+
 static void logQueueReset(uint32_t filePos) {
   logQHead = logQTail = 0;
   logPos = filePos;
@@ -667,6 +677,11 @@ static void sdSendFile(const char* name) {
     Serial1.println(F("!ERR,no SD card"));
     return;
   }
+  // Queued lines onto the card BEFORE the file is opened: a handle takes the
+  // size from the directory entry at open, and between syncs the queue writes
+  // only whole blocks, so a download of the live log opened first stopped at
+  // the last synced block boundary, mid-line (measured 2026-12-20).
+  if (!tlmPaused) logDrain();
   if (!SD.exists((char*)name)) {
     Serial1.print(F("!ERR,no such file,"));
     Serial1.println(name);
@@ -689,8 +704,7 @@ static void sdSendFile(const char* name) {
   // and sdEndTransfer() then restored that false - silently killing logging
   // until the next reboot, with no error anywhere.
   if (!tlmPaused) {
-    logDrain();          // queued lines onto the card before logging pauses
-    xferWasLogging = sdReady;
+    xferWasLogging = sdReady;    // (drained above, before the open)
   }
   sdReady = false;
   tlmPaused = true;
@@ -1442,7 +1456,8 @@ static float ringSpanS() {
 // byte offset of every FILL_INDEX_STRIDE'th frame as it is written, then seek
 // to the nearest earlier entry and scan forward.
 #define FILL_INDEX_STRIDE   64        // frames between index entries (1.6 s)
-#define FILL_INDEX_MAX    2048        // 2048*64 frames ~ 54 min at 40Hz
+#define FILL_INDEX_MAX    2048        // 2048*64 frames ~ 54 min at 40Hz: the
+                                      // newest 54 min, a moving window
 // Backfill pacing. Sending one stored frame per 40 Hz tick saturates the link:
 // measured 32 backfill + 33 live = 65 lines/s ~ 8.8 kB/s, and live telemetry
 // fell from 40 Hz to 33 Hz - i.e. catching up was itself dropping frames and
@@ -1472,6 +1487,8 @@ static float ringSpanS() {
 // Card time per tick. Reading the log is the other cost: at a stride of 4,
 // four 245-byte lines are read per frame sent.
 #define FILL_TICK_BUDGET_US 4000
+// How long a fill read waits for a busy card before giving the tick up.
+#define FILL_BUSY_WAIT_US   2000
 static uint16_t fillBps = FILL_BPS_DEFAULT;
 
 // Byte offset AND sequence number of each indexed frame.
@@ -1491,10 +1508,33 @@ static uint16_t fillBps = FILL_BPS_DEFAULT;
 // which is why it worked on a fresh boot and not after a session of use.
 uint32_t fillIdxOff[FILL_INDEX_MAX];
 uint32_t fillIdxSeq[FILL_INDEX_MAX];
-uint16_t fillIdxCount = 0;
+// A moving window: a ring of the newest FILL_INDEX_MAX entries (~54 min), the
+// oldest overwritten by each new one. Backfill is only ever wanted for the
+// recent past - no lap is longer than 10 min - so older gaps are refused
+// ("older than the index") rather than served.
+//
+// It used to stop recording when full, and the index then covered the FIRST
+// 54 minutes of the log instead of the last: any later gap scanned the card
+// forward from minute 54, and on a 4.5 h log (measured 2026-12-20) a FILL read
+// 189 133 lines in 114 s and sent nothing.
+uint16_t fillIdxCount = 0;       // valid entries, at most FILL_INDEX_MAX
+static uint16_t fillIdxNext = 0; // slot the next entry is written to
 
 void fillIndexReset() {
   fillIdxCount = 0;
+  fillIdxNext = 0;
+}
+
+// Slot of the j-th oldest entry, j = 0 .. fillIdxCount-1.
+static inline uint16_t fillIdxAt(uint32_t j) {
+  return (uint16_t)((fillIdxNext + FILL_INDEX_MAX - fillIdxCount + j) % FILL_INDEX_MAX);
+}
+
+static void fillIndexAdd(uint32_t seq, uint32_t off) {
+  fillIdxSeq[fillIdxNext] = seq;
+  fillIdxOff[fillIdxNext] = off;
+  fillIdxNext = (uint16_t)((fillIdxNext + 1) % FILL_INDEX_MAX);
+  if (fillIdxCount < FILL_INDEX_MAX) fillIdxCount++;
 }
 
 bool     fillActive = false;
@@ -1630,7 +1670,7 @@ static void fillStart(uint32_t from, uint32_t to, uint8_t stride) {
     return;
   }
   if (to >= tlmSeq) to = (tlmSeq > 0) ? tlmSeq - 1 : 0;
-  if (fillIdxCount == 0 || from < fillIdxSeq[0]) {
+  if (fillIdxCount == 0 || from < fillIdxSeq[fillIdxAt(0)]) {
     Serial1.println(F("!ERR,requested frames are older than the index"));
     return;
   }
@@ -1646,11 +1686,12 @@ static void fillStart(uint32_t from, uint32_t to, uint8_t stride) {
     return;
   }
   // Binary search for the last entry at or before `from`, rather than
-  // computing a position from the stride - see the note on fillIdxSeq.
+  // computing a position from the stride - see the note on fillIdxSeq. Over
+  // the window in age order (fillIdxAt), so the ring's wrap is invisible here.
   uint32_t lo = 0, hi = fillIdxCount - 1, i = 0;
   while (lo <= hi) {
     const uint32_t mid = lo + (hi - lo) / 2;
-    if (fillIdxSeq[mid] <= from) {
+    if (fillIdxSeq[fillIdxAt(mid)] <= from) {
       i = mid;
       lo = mid + 1;
     } else {
@@ -1665,7 +1706,7 @@ static void fillStart(uint32_t from, uint32_t to, uint8_t stride) {
   // write now and a re-read at the next log line. Measured: 3.5 ms per line
   // read unaligned, which capped backfill at 21 frames/s whatever the budget.
   {
-    const uint32_t off = fillIdxOff[i];
+    const uint32_t off = fillIdxOff[fillIdxAt(i)];
     fillFile.seek(off & ~511UL);
     int got = fillFile.read(fillBuf, sizeof(fillBuf));
     fillBufN = (got > 0) ? (uint16_t)got : 0;
@@ -1830,8 +1871,15 @@ static void fillService() {
     readGpsSerial();
     if (Serial2.available() > SERIAL_BUFFER_SIZE / 2) break;
     // A busy card would make the next block read wait out its programming
-    // time (see "Log queue"); try again on a later tick instead.
-    if (fillBufPos >= fillBufN && SD.cardBusy()) break;
+    // time (see "Log queue"); try again on a later tick instead. Checked
+    // whenever the line MIGHT run past the buffer, not only when it is empty:
+    // a line straddling two blocks reads the second one mid-line, and testing
+    // only at an empty buffer let that wait 92-127 ms (measured 2026-12-20).
+    // A short busy - the card programming the block the log queue just wrote -
+    // is waited out (up to FILL_BUSY_WAIT_US); only a long one, the card's
+    // housekeeping, gives the tick up. Giving it up on ANY busy cut the 10 Hz
+    // backfill from 33 to 7 frames/s.
+    if ((uint16_t)(fillBufN - fillBufPos) < sizeof(line) && !sdIdleWithin(FILL_BUSY_WAIT_US)) break;
     const uint32_t tr = micros();
     int n = fillReadLine(line, sizeof(line));
     fillUsRead += micros() - tr;
@@ -8132,11 +8180,7 @@ void loop() {
     if (sdReady) {
       // Index this frame's offset before queueing it, so a backfill can find
       // it. logPos is where the line will land in the file, queued or not.
-      if ((tlmSeq % FILL_INDEX_STRIDE) == 0 && fillIdxCount < FILL_INDEX_MAX) {
-        fillIdxSeq[fillIdxCount] = tlmSeq;
-        fillIdxOff[fillIdxCount] = logPos;
-        fillIdxCount++;
-      }
+      if ((tlmSeq % FILL_INDEX_STRIDE) == 0) fillIndexAdd(tlmSeq, logPos);
       logQueueLine(msg);
       // The periodic sync, but never into a busy card: it is several card
       // commands, and each would wait out the busy time. A late sync just

@@ -10,9 +10,30 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## Backfill covers the newest 54 minutes, newest gap first
+
+**2026-12-20 · Status: implemented, flashed, bench-tested**
+
+Races run for hours, and a gap is only worth filling while it is recent (no
+lap is over 10 min). The card's backfill index is a moving window over the
+newest ~54 min of the log, decided by the project owner over thinning it to
+cover the whole log; older requests are refused. The GUI asks for the newest
+missing frames first, so a backlog never makes the latest data wait while
+old gaps age out. Backfill speed matters most: 10 Hz from the card now runs
+at 53.7 frames/s.
+
+## The pit radio must boot transparent
+
+**2026-12-20 · Status: implemented, tested on the pit radio**
+
+The project owner wants the pit radio in live-telemetry (transparent) mode at
+every boot, whatever it was left in. The Radios panel saves `AP` = 0 with any
+pit write, and the live view repairs a radio it finds in API mode on connect
+(`+++`, `ATAP0`, `ATWR`), one flash write, only when needed.
+
 ## SD writes never block the loop; the SD library is vendored and patched
 
-**2026-12-20 · Status: implemented, flashed, bench-tested (log read-back not yet verified)**
+**2026-12-20 · Status: implemented, flashed, bench-tested; log read-back verified**
 
 The card holds busy 120–135 ms after a write about once a minute, and the SD
 library waited for it inside `println()`, so `loop()` lost 200–300 ms of

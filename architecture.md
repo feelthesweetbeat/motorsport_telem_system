@@ -64,7 +64,7 @@ Both radio ends use an **L-com RE905U-TM, 5 dBi omni, vertical** — car roof
 | `HUD_LOOP_PERIOD` | 100 000 µs | **10 Hz** | driver OLED (Timer4) |
 | keyframe | 1 000 ms | **1 Hz** | every radio channel, so a late-joining ground station learns slow channels |
 | backfill, last ~20 s | — | **~58 frames/s** | from a 16 kB RAM ring of replay frames; bound by the 5 000 B/s budget; works with logging off |
-| backfill, older | — | **~33 frames/s** | SD log replayed as binary frames at the radio stride; card-read bound (SD SPI 12 MHz) |
+| backfill, older | — | **~54 frames/s** | SD log replayed as binary frames at the radio stride (33 before the log queue, 2026-12-20); the last ~54 min only, a moving index window; the GUI asks for the newest gap first |
 | SD flush | 1 000 ms | 1 Hz | force-sync the write buffer, when the card is idle (log queue, below) |
 
 ### On the pit PC
@@ -350,8 +350,24 @@ Fix, in two parts:
 | frames, CRC failures | | 2 992, 0 |
 
 Lowest free RAM (`ramFree`) is now **~6.6 kB** (14.4 kB before the queue).
-Not yet verified: reading the queued log back (per-line CRC, seq continuity)
-and SD backfill through it.
+
+Read back through the queue (2026-12-20): 6 381 lines (160 s) replayed at
+stride 1, every line CRC-checked on the car, none missing; a 70 s log
+downloaded whole, 2 804 lines, none bad, seq continuous. Three faults were
+found and fixed getting there:
+
+1. A download of the live log stopped mid-line at the last synced block: the
+   file was opened (taking its size) before the queue was drained.
+2. The backfill index stopped recording when full, so it covered the FIRST
+   54 min of a log. On a 4.5 h log every FILL scanned forward from minute 54
+   and sent nothing. It is now a moving window over the newest 54 min; older
+   requests are refused. Tested with a 64-entry window (~102 s): inside it
+   served, across the wrap every line, beyond it refused.
+3. Backfill reads skipped their tick whenever the card was busy, even for the
+   millisecond after a log block: 7 frames/s. They now wait up to 2 ms and skip
+   only a long busy. **10 Hz backfill from the card: 53.7 frames/s**, up from 33
+   (probably because the old blocking `println()` no longer eats the loop's
+   time; not separately measured).
 
 The same probe caught the other loop stall: an IMU I2C wedge at 72 s held
 `loop()` for ~0.8 s before the recovery freed the bus (`imuRecov` +1; 9 in an

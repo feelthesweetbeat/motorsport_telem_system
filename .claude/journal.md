@@ -12,7 +12,7 @@ the day's main result, not complete logs.
 
 ## 2026-12-20
 
-A soak through the ESP32 Bluetooth relay showed a once-a-minute telemetry stall. A loop-section timer traced it to the SD card holding busy 120–135 ms during housekeeping while the library waited. Added an 8 kB RAM log queue written only when the card is idle, and a lazy-busy patch to the SD library, now vendored as plain source. 300 s on the bench: no SD stalls, nothing dropped. The probe also caught an IMU I2C wedge recovery costing ~0.8 s; not fixed.
+Traced the relay soak's once-a-minute stall to SD card housekeeping (120-135 ms busy) blocking the loop. Added an 8 kB RAM log queue and a lazy-busy SD library patch, now vendored. No SD stalls since. Read-back found and fixed three faults: downloads cut at the last synced block, a backfill index frozen after 54 min (now a moving window), and over-strict busy checks; card backfill 54 frames/s, newest gap first. Fixed the Radios panel saving the pit radio in API mode; the GUI repairs it on connect. IMU I2C wedges (~0.8 s) remain.
 
 ## 2026-12-17
 

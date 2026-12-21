@@ -224,7 +224,12 @@ GUI's Device tab, Radios panel, which reaches the car over the air):
 | Firmware / hardware | VR 8000 / HV 5A41 | same |
 
 Both ends must match on `BR`, `ID`, `HP` and `CM` or they stop hearing each
-other. `BD` on the car must equal the firmware's `Serial1` rate, and on the pit
+other. **Both must be in transparent mode, `AP` = 0, saved**: a pit radio that
+saved `AP` = 1 boots wrapping everything in API frames, and the GUI decodes
+nothing. Until 2026-12-20 saving a pit setting from the Radios panel did
+exactly that (its `WR` ran inside the API session); it now queues `AP` = 0
+first, and the live view, if it sees API frames on connect, switches the pit
+radio back to transparent and saves it. `BD` on the car must equal the firmware's `Serial1` rate, and on the pit
 the GUI's. Flash life of `WR` is about 10 000 cycles, so settings are written
 only when changed. Firmware has a `QUIET <ms>` command (at most 15 s) that
 mutes the live radio stream for a noise scan; SD logging is unaffected.

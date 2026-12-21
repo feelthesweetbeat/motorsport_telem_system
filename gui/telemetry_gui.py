@@ -30,6 +30,7 @@ import serial
 
 import serialport
 import serial.tools.list_ports
+import xbee_config
 from PySide6 import QtCore, QtWidgets
 
 import laptiming as lt
@@ -659,6 +660,13 @@ class SerialReader(QtCore.QThread):
         except serial.SerialException:
             pass
         buf = b""
+        # The first few seconds are also checked for XBee API frames: a pit
+        # radio that saved AP=1 (an old GUI bug, or XCTU) boots in API mode and
+        # wraps everything in 0x7E frames, so nothing decodes and commands are
+        # ignored. Seen once per connection, it is put back in transparent
+        # mode and that is saved.
+        probe = bytearray()
+        probe_until = time.time() + 3.0
         try:
             while self._running:
                 # Re-ask for the schema until it arrives. Every 2 s, and only
@@ -689,6 +697,26 @@ class SerialReader(QtCore.QThread):
                 chunk = ser.read(4096) or ser.read(1)
                 if not chunk:
                     continue
+                if probe_until:
+                    probe += chunk
+                    if xbee_config.looks_like_api(bytes(probe)):
+                        probe_until = 0
+                        self.status.emit("The pit radio is in API mode - "
+                                         "switching it to transparent and "
+                                         "saving that...")
+                        ok = xbee_config.force_transparent(ser)
+                        self.status.emit(
+                            "Pit radio switched to transparent mode and saved"
+                            if ok else
+                            "Could not take the pit radio out of API mode: "
+                            "telemetry cannot be read until its AP is 0")
+                        ser.reset_input_buffer()
+                        buf = b""
+                        schema_asked = 0.0      # ask again: the first was lost
+                        continue
+                    if time.time() > probe_until or len(probe) > 16384:
+                        probe_until = 0
+                        probe = None
                 buf += chunk
                 buf = self._consume_frames(buf)
                 while b"\n" in self._text:
@@ -876,23 +904,35 @@ class SerialReader(QtCore.QThread):
         self.gaps = out
 
     def drop_gap(self, first):
-        """Give up on the gap starting at `first`: the car cannot serve it."""
+        """Give up on the gap holding frame `first`: the car cannot serve it.
+
+        Containment, not equality: newest_gap() asks for the END of a gap, so
+        `first` is usually inside it rather than its first frame.
+        """
         out = []
         for a, b, s in self.gaps:
-            if a == first:
+            if a <= first <= b:
                 self.frames_missed = max(
                     0, self.frames_missed - self._multiples(a, b, s))
             else:
                 out.append((a, b, s))
         self.gaps = out
 
-    def oldest_gap(self, max_frames=400):
-        """(first, last, stride) of the next range worth asking for, bounded
-        so one request can finish."""
+    def newest_gap(self, max_frames=400):
+        """(first, last, stride) of the next range worth asking for: the most
+        RECENT missing frames, at most `max_frames` of them so one request can
+        finish.
+
+        Newest first, because the car's index is a moving window (~54 min)
+        and its RAM ring holds the last ~20 s: over hours of racing an old gap
+        would only age out while it was being served, and the frames that
+        matter on the pit wall are the latest ones. Older gaps are served
+        when nothing newer is missing, or refused by the car and dropped.
+        """
         if not self.gaps:
             return None
-        a, b, s = self.gaps[0]
-        return a, min(b, a + max_frames * s - 1), s
+        a, b, s = max(self.gaps, key=lambda g: g[1])
+        return max(a, b - max_frames * s + 1), b, s
 
     def link_stats(self):
         """(received, missed, loss_percent, open_gap_count)."""
@@ -2588,7 +2628,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             col[:n] = col[:n][order]
 
     def _service_backfill(self):
-        """Ask the car for the oldest gap, when there is spare link capacity.
+        """Ask the car for the newest gap, when there is spare link capacity.
 
         One request at a time: the car serves them slowly on purpose, and
         queueing more would only compete with live telemetry for the same
@@ -2600,7 +2640,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         now = time.time()
         if self._fill_busy and now < self._fill_until:
             return
-        gap = self.reader.oldest_gap()
+        gap = self.reader.newest_gap()
         if gap is None:
             self._fill_busy = False
             self._fill_tries = 0
@@ -2613,7 +2653,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         a, b, s = gap
         # A gap the car answered three times without filling is one it cannot
         # serve - logging was off, or it is older than its index. Without this
-        # the oldest gap would be asked for forever and block every newer one.
+        # that gap would be asked for forever and block every other one.
         if a == self._fill_last_a:
             self._fill_tries += 1
         else:

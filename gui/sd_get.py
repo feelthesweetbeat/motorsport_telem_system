@@ -100,7 +100,7 @@ try:
           % (OUT, len(out), size, bad), flush=True)
 finally:
     try:
-        ser.write(b"ABORT\n")
+        ser.write(b"DONE\n")      # ends the transfer; the car has no ABORT
         time.sleep(0.2)
     except Exception:
         pass

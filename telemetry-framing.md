@@ -207,7 +207,10 @@ change of rate is never mistaken for loss. If seq goes backwards by more than
 100, the car has rebooted: gaps are cleared instead of requested.
 
 **Requesting.** `FILL <first> <last> <stride>` asks the car to re-send that
-range. It answers:
+range. The GUI asks for one range at a time, **newest first**: the latest 400
+missing frames of the most recent gap, then the next newest. Over hours of
+racing an old gap would only age out of the car's window while it waited,
+and the latest data is what matters on the pit wall. It answers:
 
 ```
 !FILLSTART,<first>,<last>,<stride>[,ram]
@@ -216,7 +219,8 @@ range. It answers:
 ```
 
 or `!ERR,<reason>` if it cannot (for example `no log to backfill from`, or
-`requested frames are older than the index`). `NOFILL` cancels. `FILLBPS <n>`
+`requested frames are older than the index`: the card's index is a moving
+window of the newest ~54 min of the log). `NOFILL` cancels. `FILLBPS <n>`
 sets the byte budget the replay may use (default 5000 B/s), so live frames
 keep priority.
 
