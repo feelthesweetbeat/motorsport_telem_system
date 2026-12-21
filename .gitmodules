@@ -4,6 +4,3 @@
 [submodule "third_party/DueTimer"]
 	path = third_party/DueTimer
 	url = https://github.com/ivanseidel/DueTimer
-[submodule "third_party/SD"]
-	path = third_party/SD
-	url = https://github.com/arduino-libraries/SD

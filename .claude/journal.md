@@ -10,6 +10,10 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-20
+
+A soak through the ESP32 Bluetooth relay showed a once-a-minute telemetry stall. A loop-section timer traced it to the SD card holding busy 120–135 ms during housekeeping while the library waited. Added an 8 kB RAM log queue written only when the card is idle, and a lazy-busy patch to the SD library, now vendored as plain source. 300 s on the bench: no SD stalls, nothing dropped. The probe also caught an IMU I2C wedge recovery costing ~0.8 s; not fixed.
+
 ## 2026-12-17
 
 Slimmed the radio for walled tracks: selectable rate (default 10 Hz), 25 of 47 channels on air (all still logged at 40 Hz), binary byte-paced backfill. Fixed backfill sending nothing (wrong seq field), unaligned SD reads, and fills overflowing the GPS ring. SD clock swept 4-21 MHz (all clean), set to 12 MHz: card backfill 33 frames/s. Added a 16 kB RAM ring of the last 20 s: 58 frames/s, 5.8 s of driving per second (0.25 before), works with logging off. GUI explains refused backfills; Device tab button renamed.

@@ -5,7 +5,7 @@ order, and what has been ruled out. Measured performance figures live in
 `architecture.md`; this file is the parts list plus the wiring and bench
 gotchas that are easy to get wrong.
 
-Last updated 2026-12-16.
+Last updated 2026-12-20.
 
 ---
 
@@ -154,6 +154,12 @@ Gotchas from the datasheet:
 SPI via the ICSP header, CS → **D4**, clocked at **12 MHz** (since 2026-12-17;
 4 to 21 MHz all bench-tested clean on this wiring, `architecture.md` has the
 sweep). Write buffer force-synced every 1000 ms.
+
+> **The card holds busy for 120–135 ms after a write about once a minute**
+> (measured 2026-12-20 on the SanDisk card fitted; the SD spec allows 250 ms).
+> Waiting for it blocked the firmware's loop, so log lines go through a RAM
+> queue and the SD library is patched to not wait (`architecture.md`, "SD
+> write stalls").
 Card layout is `/TRACKS`, `/CONFIG`, `/LOGS`; reads fall back to the card root,
 writes never do.
 
@@ -317,8 +323,8 @@ function.
 
 | Due pin | Function | Connects to (device pin) | Note |
 |---|---|---|---|
-| D14 (TX3) | Serial3 TX, 115200 | ESP32 GPIO16 (RX1) | Planned, nothing attached yet |
-| D15 (RX3) | Serial3 RX | ESP32 GPIO17 (TX1) | Planned |
+| D14 (TX3) | Serial3 TX, 115200 | ESP32 GPIO16 (UART2 RX) | Bluetooth relay to a phone |
+| D15 (RX3) | Serial3 RX | ESP32 GPIO17 (UART2 TX) | Bluetooth relay |
 | D18 (TX1) | Serial1 TX, 115200 | XBee pin 3, DIN | Radio link to the pit |
 | D19 (RX1) | Serial1 RX | XBee pin 2, DOUT | Radio link to the pit |
 | D16 (TX2) | Serial2 TX | GPS RX | Not confirmed in the code (only reads seen) |
@@ -347,13 +353,14 @@ not say.
 
 ---
 
-## On order
+## Bluetooth relay (fitted on the bench)
 
 ### SparkFun Thing Plus ESP32-WROOM (USB-C) — `WRL-20168` x1
 
-Bluetooth serial bridge to an Android phone. Goes on **`Serial3`** (D14 = TX3,
-D15 = RX3), which is currently entirely unused — `grep -c Serial3` on the
-firmware returns 0.
+Bluetooth serial bridge to an Android phone, on **`Serial3`** (D14 = TX3,
+D15 = RX3). Wired and running on the bench (December 2026): a byte-transparent
+relay (UART2 on GPIO16/17 at 115200 to Bluetooth SPP) whose code lives in its
+own repository. A soak through it found the once-a-minute SD stall above.
 
 - ESP32-WROOM: Bluetooth Classic (SPP) + BLE + WiFi. 3.3 V logic, so it wires
   straight to the Due.

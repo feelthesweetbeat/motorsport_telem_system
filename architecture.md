@@ -65,7 +65,7 @@ Both radio ends use an **L-com RE905U-TM, 5 dBi omni, vertical** — car roof
 | keyframe | 1 000 ms | **1 Hz** | every radio channel, so a late-joining ground station learns slow channels |
 | backfill, last ~20 s | — | **~58 frames/s** | from a 16 kB RAM ring of replay frames; bound by the 5 000 B/s budget; works with logging off |
 | backfill, older | — | **~33 frames/s** | SD log replayed as binary frames at the radio stride; card-read bound (SD SPI 12 MHz) |
-| SD flush | 1 000 ms | 1 Hz | force-sync the write buffer |
+| SD flush | 1 000 ms | 1 Hz | force-sync the write buffer, when the card is idle (log queue, below) |
 
 ### On the pit PC
 
@@ -315,6 +315,47 @@ numbering.
 > 1.5 kB/s. **Those figures predate the fused estimator (ch. 38–46) and lap
 > timing (ch. 31–37) channels**, which all change every frame at 40 Hz. Current
 > reality is 65 B and 2.6 kB/s, and the keyframe went 65 → 134 B.
+
+### SD write stalls and the log queue (2026-12-20)
+
+A long soak through the Bluetooth relay on `Serial3` showed telemetry stalling
+about **once a minute**, 200–300 ms each. The sequence numbers stayed
+continuous and only the uptime jumped, so neither gap detection nor backfill
+saw it: the DueTimer ticks are flags, not counters, so a `loop()` blocked for
+more than 25 ms simply loses ticks, from the radio **and** the SD log.
+
+A per-section timer in `loop()` (the `[stall]` lines and the heartbeat's
+`worst=`) found the cause: the card held busy **119–135 ms** after one block
+write about every 60 s (about every 450 kB, its internal housekeeping; the SD
+spec allows up to 250 ms), and the SD library waited for it inside
+`println()`. Everything else in the loop stayed under 8 ms.
+
+Fix, in two parts:
+
+- **SD library patch, "lazy busy"** (`third_party/SD/VENDORED.md`): a block
+  write returns once the card has taken the data; the busy wait moves to the
+  next command, and `SD.cardBusy()` reports it.
+- **8 kB RAM log queue**: each line is queued (never blocks; a full queue drops
+  the line and counts it in `logDrop`). `loop()` writes whole 512-byte blocks,
+  only while the card is idle, within 2 ms. The 1 s sync and SD backfill reads
+  also wait for an idle card. The queue is drained before close, download and
+  backfill.
+
+| 300 s on the bench | before | after |
+|---|---|---|
+| card waits > 50 ms | 4 in 200 s, 119–135 ms | **none** |
+| slowest SD step | 135 ms | < 3 ms |
+| log queue peak | — | 2 101 of 8 192 B (normal ~600) |
+| lines dropped | — | 0 |
+| frames, CRC failures | | 2 992, 0 |
+
+Lowest free RAM (`ramFree`) is now **~6.6 kB** (14.4 kB before the queue).
+Not yet verified: reading the queued log back (per-line CRC, seq continuity)
+and SD backfill through it.
+
+The same probe caught the other loop stall: an IMU I2C wedge at 72 s held
+`loop()` for ~0.8 s before the recovery freed the bus (`imuRecov` +1; 9 in an
+earlier 2 h run, about one every 13 min). Not fixed.
 
 ### SD download (block protocol, not a stream)
 

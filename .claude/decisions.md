@@ -10,6 +10,22 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## SD writes never block the loop; the SD library is vendored and patched
+
+**2026-12-20 · Status: implemented, flashed, bench-tested (log read-back not yet verified)**
+
+The card holds busy 120–135 ms after a write about once a minute, and the SD
+library waited for it inside `println()`, so `loop()` lost 200–300 ms of
+ticks from the radio and the log alike, invisible to gap detection. Log lines
+now go through an 8 kB RAM queue written in whole blocks only while the card
+is idle, and the library has a "lazy busy" mode that returns from a write
+without waiting. 300 s on the bench: no SD stall, queue peak 2.1 kB, nothing
+dropped. Costs ~8 kB of RAM (free ~6.6 kB).
+
+`third_party/SD` was a submodule; a patch there cannot be committed in this
+repository, so the library is now plain source (as I2Cdev and MPU9150 are),
+chosen by the project owner over a fork or a build-time patch file.
+
 ## Recent backfill is served from a RAM ring; the SD log covers older gaps
 
 **2026-12-17 · Status: implemented, flashed, bench-tested**

@@ -423,7 +423,112 @@ static uint8_t radioStride = TLM_HZ / RADIO_RATE_DEFAULT_HZ;
 #define SD_SPI_HZ_DEFAULT 12000000UL
 #define SD_SPI_HZ_MAX    21000000UL
 static uint32_t sdSpiHz = SD_SPI_HZ_DEFAULT;
-static bool sdBegin() { return SD.begin(sdSpiHz, SD_CS_PIN); }
+static bool sdBegin() {
+  if (!SD.begin(sdSpiHz, SD_CS_PIN)) return false;
+  SD.lazyWrites(true);          // see the log queue below
+  return true;
+}
+
+/* ----= Log queue: the card never stalls the loop =--- */
+// A card is allowed to stay busy after a write while it does its own
+// housekeeping: the SD spec allows up to 250 ms. This SanDisk does it about
+// once a minute (roughly every 450 kB): 120-135 ms per block, two or three
+// blocks running. The library used to wait for that inside logFile.println(),
+// and loop() lost the 40 Hz ticks behind it: no frame, no log line, no IMU
+// sample, with seq carrying on so no gap check could see it (measured
+// 2026-12-20: 0.2-0.4 s gone every minute).
+//
+// Now each line goes into this RAM queue, and logPump() moves it to the card
+// one block-aligned 512-byte chunk at a time, only while the card says it is
+// idle. With the library's lazy busy patch (third_party/SD, Sd2Card.h) a write
+// returns as soon as the card has the data, so the loop never waits for the
+// programming. During a housekeeping stall the card takes about one block per
+// 130 ms against 7.4 kB/s coming in, so the queue grows by roughly 1.5 kB per
+// episode; 8 kB is ample, and the heartbeat reports the peak (logQPeak).
+//
+// What can still wait: a write that crosses into a new cluster updates the
+// FAT (several card commands in a row), the 1 s sync, and the other SD users
+// (venue load, best-lap save, LIST/GET). The probe's [stall] lines say if one
+// of them ever matters.
+#define LOG_Q_BYTES 8192               // power of two
+#define LOG_PUMP_BUDGET_US 2000UL      // per call, non-blocking mode
+static uint8_t  logQ[LOG_Q_BYTES];
+static uint32_t logQHead = 0, logQTail = 0;   // monotonic byte counts
+static uint32_t logPos = 0;      // file offset the next queued byte will have
+static uint32_t logQDropped = 0; // lines refused because the queue was full
+static uint32_t logQPeak = 0;    // most bytes ever waiting
+
+static void logQueueReset(uint32_t filePos) {
+  logQHead = logQTail = 0;
+  logPos = filePos;
+}
+
+// Queues one line plus CRLF, as println() would have written it. Never
+// blocks: a full queue drops the whole line and counts it.
+static bool logQueueLine(const char* s) {
+  const uint32_t n = strlen(s);
+  if (n + 2 > LOG_Q_BYTES - (logQHead - logQTail)) {
+    logQDropped++;
+    return false;
+  }
+  for (uint32_t i = 0; i < n; i++) logQ[(logQHead++) & (LOG_Q_BYTES - 1)] = (uint8_t)s[i];
+  logQ[(logQHead++) & (LOG_Q_BYTES - 1)] = '\r';
+  logQ[(logQHead++) & (LOG_Q_BYTES - 1)] = '\n';
+  logPos += n + 2;
+  if (logQHead - logQTail > logQPeak) logQPeak = logQHead - logQTail;
+  return true;
+}
+
+// Moves queued bytes to the card. Non-blocking (block == false): only whole
+// chunks that end on a 512-byte boundary - SdFile writes those straight to
+// the card without touching its one shared cache - and only while the card
+// is idle; normally one block per call, since the card is busy for about a
+// millisecond after each. Blocking (block == true): everything, partial last
+// block included, waiting for the card as needed; for closing the file and
+// for anything that must read the log back.
+static void logPump(bool block) {
+  static uint8_t chunk[512];
+  if (!sdReady) return;
+  const uint32_t t0 = micros();
+  while (logQHead != logQTail) {
+    const uint32_t have = logQHead - logQTail;
+    const uint32_t at = logPos - have;            // file offset of the oldest byte
+    uint32_t n = 512 - (at & 511);
+    if (have < n) {
+      if (!block) return;
+      n = have;
+    }
+    if (!block && (SD.cardBusy() || (uint32_t)(micros() - t0) > LOG_PUMP_BUDGET_US))
+      return;
+    for (uint32_t i = 0; i < n; i++) chunk[i] = logQ[(logQTail + i) & (LOG_Q_BYTES - 1)];
+    const size_t wrote = logFile.write(chunk, n);
+    logQTail += n;   // a refused chunk is dropped, not retried: SdFile may have
+                     // advanced part-way, and a retry would duplicate bytes
+    // Check the write. write() returns 0 when the card refuses data - full,
+    // pulled, or failing - and the old code ignored that, so the rig would
+    // happily blink its telemetry LED for a whole session while recording
+    // nothing. A DAQ that silently stops logging is worse than one that
+    // stops: say so on both the USB port and the radio link.
+    if (wrote != n) {
+      if (++sdWriteFailures >= 5) {
+        sdReady = false;
+        logQueueReset(logPos);
+        Serial.println(F("SD WRITE FAILED - logging stopped (card full?)"));
+        Serial1.println(F("!ERR,SD write failed - logging stopped"));
+        return;
+      }
+    } else {
+      sdWriteFailures = 0;
+    }
+  }
+}
+
+// Everything queued onto the card and synced: before closing the log, before
+// a download pauses logging, and before the backfill reads it back.
+static void logDrain() {
+  logPump(true);
+  if (sdReady) logFile.flush();
+}
 
 // Lists one directory. Directories are reported too, so the browser can walk
 // into them: "!DIR,<name>" versus "!FILE,<name>,<size>".
@@ -583,7 +688,10 @@ static void sdSendFile(const char* name) {
   // xferWasLogging = false (sdReady having already been cleared by the first),
   // and sdEndTransfer() then restored that false - silently killing logging
   // until the next reboot, with no error anywhere.
-  if (!tlmPaused) xferWasLogging = sdReady;
+  if (!tlmPaused) {
+    logDrain();          // queued lines onto the card before logging pauses
+    xferWasLogging = sdReady;
+  }
   sdReady = false;
   tlmPaused = true;
   xferSize = xferFile.size();
@@ -762,6 +870,7 @@ static bool sdOpenNewLogFile() {
     if (logFile) {
       // A new file invalidates every offset in the backfill index.
       fillIndexReset();
+      logQueueReset(logFile.size());
       return true;
     }
   }
@@ -1526,10 +1635,11 @@ static void fillStart(uint32_t from, uint32_t to, uint8_t stride) {
     return;
   }
 
-  // Flush so everything requested is actually on the card, then open a second
-  // handle for reading. The log stays open for append the whole time: live
-  // logging must not stop just because the ground station is catching up.
-  logFile.flush();
+  // Drain the queue and flush so everything requested is actually on the card,
+  // then open a second handle for reading. The log stays open for append the
+  // whole time: live logging must not stop just because the ground station is
+  // catching up.
+  logDrain();
   fillFile = SD.open(sdLogFileName, FILE_READ);
   if (!fillFile) {
     Serial1.println(F("!ERR,cannot open log for backfill"));
@@ -1719,6 +1829,9 @@ static void fillService() {
     // lines, and give the loop back once the ring is half full.
     readGpsSerial();
     if (Serial2.available() > SERIAL_BUFFER_SIZE / 2) break;
+    // A busy card would make the next block read wait out its programming
+    // time (see "Log queue"); try again on a later tick instead.
+    if (fillBufPos >= fillBufN && SD.cardBusy()) break;
     const uint32_t tr = micros();
     int n = fillReadLine(line, sizeof(line));
     fillUsRead += micros() - tr;
@@ -7214,6 +7327,7 @@ void handleSketchCommand(const char* line) {
     }
     if (*a == '0' || strncasecmp(a, "STOP", 4) == 0) {
       if (sdReady) {
+        logDrain();           // the queued lines belong in this file
         sdReady = false;      // stop the TLM loop writing BEFORE closing
         logFile.close();
         Serial.print(F("SD logging stopped ("));
@@ -7254,6 +7368,7 @@ void handleSketchCommand(const char* line) {
 
     case STOP_CMD:
       if (sdReady) {
+        logDrain();        // the queued lines belong in this file
         sdReady = false;   // stop the TLM loop writing before closing
         logFile.close();
         Serial.print(F("SD log closed ("));
@@ -7555,11 +7670,43 @@ static void pollPhoneCommands() {
 }
 
 
+/* ----= Loop-stall probe =--- */
+// The 40 Hz tick is a flag, not a counter: if loop() is held up for longer than
+// 25 ms the missed ticks are simply lost, and seq carries on as if nothing
+// happened while uptime jumps. STALL_T times one part of loop(), keeps the
+// worst since the last heartbeat (printed there as worst=<part>:<us>), and
+// prints a [stall] line on the USB port as soon as one part exceeds
+// STALL_REPORT_US.
+#define STALL_REPORT_US 50000UL
+static const char* stallWorstName = "-";
+static uint32_t stallWorstUs = 0;
+static uint32_t stallCount = 0;      // parts over STALL_REPORT_US since boot
+static void stallNote(const char* name, uint32_t us) {
+  if (us > stallWorstUs) { stallWorstUs = us; stallWorstName = name; }
+  if (us > STALL_REPORT_US) {
+    stallCount++;
+    Serial.print(F("[stall] "));
+    Serial.print(name);
+    Serial.print(' ');
+    Serial.print(us / 1000);
+    Serial.print(F(" ms at up="));
+    Serial.print(millis());
+    Serial.print(F(" ms seq="));
+    Serial.println(tlmSeq);
+  }
+}
+#define STALL_T(name, stmt) do { const uint32_t _t0 = micros(); stmt; \
+  stallNote(name, micros() - _t0); } while (0)
+
+
 /* ----= Main Loop =--- */
 void loop() {
 
   // Read Serial ports as fast as possible
-  readGpsSerial();
+  STALL_T("gpsRead", readGpsSerial());
+
+  // Queued log lines onto the card, while it is idle
+  STALL_T("sdPump", logPump(false));
 
   // Ground-station commands straight off the radio link: flags, pit board,
   // shutdown, and the SD commands LIST / GET <name>. Accumulated into a line so
@@ -7585,7 +7732,7 @@ void loop() {
     if (c == '\r' || c == '\n') {
       if (cmdLen) {
         cmdLine[cmdLen] = '\0';
-        handleSketchCommand(cmdLine);
+        STALL_T("radioCmd", handleSketchCommand(cmdLine));
         cmdLen = 0;
       }
     } else if (cmdLen < sizeof(cmdLine) - 1) {
@@ -7604,9 +7751,10 @@ void loop() {
 
   // Same, for the Bluetooth bridge. Its own buffer and its own dispatcher, so
   // the two command paths cannot interleave into one another's lines.
-  pollPhoneCommands();
+  STALL_T("phoneCmd", pollPhoneCommands());
 
   // Process GPS msg if a new one has arrived, this happens at GPS chip frequency
+  const uint32_t gpsT0 = micros();
   if (newGpsData == true) {
     boolean msgHasUpdatedGpsLoc = false;
     newGpsData = false;
@@ -7702,8 +7850,10 @@ void loop() {
     // clear the message buffer
     gpsMsg[0] = '\0';
   }
+  stallNote("gpsParse", micros() - gpsT0);
 
   // Execute main loop, this does IMU, motor control
+  const uint32_t mainT0 = micros();
   if (execute_main) {
     // Disable execute flag
     execute_main = false;
@@ -7824,6 +7974,7 @@ void loop() {
 
     // Save to flash file Sys
   } // end of main 100Hz loop
+  stallNote("imuMain", micros() - mainT0);
 
   // Start Transmit Loop Frequency
   if (execute_tlm) {
@@ -7831,7 +7982,8 @@ void loop() {
 
     // Snapshot the fused channels once, so the CSV line, the binary frame and
     // the HUD all report the same instant rather than three different ones.
-    fuseOutputs();
+    STALL_T("fuseOut", fuseOutputs());
+    const uint32_t fmtT0 = micros();
 
     // Build Serial Message
     // The fused channels are APPENDED, after tlmSeq, so every column an
@@ -7879,9 +8031,10 @@ void loop() {
       uint16_t c = crc16((const uint8_t*)msg + 1, (uint16_t)(len - 1));
       snprintf(msg + len, TLM_MSG_LEN - len, "*%04X", c);
     }
+    stallNote("csvFormat", micros() - fmtT0);
 
-    fillService();          // opportunistic catch-up, bounded per tick
-    venueService();         // the venue names, one line per 4 ticks
+    STALL_T("fill", fillService());    // opportunistic catch-up, bounded per tick
+    STALL_T("venue", venueService());  // the venue names, one line per 4 ticks
 
     // Deferred best-lap write. One per tick at most, and never at the instant
     // of the crossing that produced it.
@@ -7953,8 +8106,9 @@ void loop() {
       // frame the radio drops, or never sends during a QUIET, can be replayed.
       if ((tlmSeq % radioStride) == 0) {
         const uint32_t nowMs = millis();
-        ringPut(raw, tlmSeq, nowMs);
-        if (!tlmPaused && !radioQuiet()) binSendFrame(raw, tlmSeq, nowMs, 0);
+        STALL_T("ringPut", ringPut(raw, tlmSeq, nowMs));
+        if (!tlmPaused && !radioQuiet())
+          STALL_T("binSend", binSendFrame(raw, tlmSeq, nowMs, 0));
       }
     }
 #endif
@@ -7972,35 +8126,23 @@ void loop() {
     }
 #endif
 
-    // Log the same line to SD, if available. println() is normally just a
-    // fast copy into the SD library's internal write buffer; the actual
-    // (blocking, ms-scale) card write only happens when that buffer fills or
-    // on an explicit flush, so flushing is periodic rather than per-line to
-    // avoid stalling this 40Hz loop on every packet.
+    // Log the same line to SD, if available: into the RAM queue, which
+    // logPump() moves to the card while it is idle (see "Log queue"). Write
+    // failures are counted there.
     if (sdReady) {
-      // Check the write. SD.println() returns 0 when the card refuses data -
-      // full, pulled, or failing - and the old code ignored that, so the rig
-      // would happily blink its telemetry LED for a whole session while
-      // recording nothing. A DAQ that silently stops logging is worse than one
-      // that stops: say so on both the USB port and the radio link.
-      // Index this frame's offset before writing it, so a backfill can find it
+      // Index this frame's offset before queueing it, so a backfill can find
+      // it. logPos is where the line will land in the file, queued or not.
       if ((tlmSeq % FILL_INDEX_STRIDE) == 0 && fillIdxCount < FILL_INDEX_MAX) {
         fillIdxSeq[fillIdxCount] = tlmSeq;
-        fillIdxOff[fillIdxCount] = logFile.position();
+        fillIdxOff[fillIdxCount] = logPos;
         fillIdxCount++;
       }
-      size_t wrote = logFile.println(msg);
-      if (wrote == 0) {
-        if (++sdWriteFailures >= 5) {
-          sdReady = false;
-          Serial.println(F("SD WRITE FAILED - logging stopped (card full?)"));
-          Serial1.println(F("!ERR,SD write failed - logging stopped"));
-        }
-      } else {
-        sdWriteFailures = 0;
-      }
-      if (millis() - sdLastFlushMillis >= SD_FLUSH_PERIOD_MS) {
-        logFile.flush();
+      logQueueLine(msg);
+      // The periodic sync, but never into a busy card: it is several card
+      // commands, and each would wait out the busy time. A late sync just
+      // runs on a later tick.
+      if (millis() - sdLastFlushMillis >= SD_FLUSH_PERIOD_MS && !SD.cardBusy()) {
+        STALL_T("sdFlush", logFile.flush());
         sdLastFlushMillis = millis();
       }
     }
@@ -8097,12 +8239,29 @@ void loop() {
     Serial.print(F(" ramFree="));
     Serial.print(ramFreeMin());
     Serial.print(F(" ringS="));
-    Serial.println(ringSpanS(), 1);
+    Serial.print(ringSpanS(), 1);
+    // Slowest part of loop() since the last heartbeat, and how many parts have
+    // ever run past STALL_REPORT_US (the 40 Hz tick is lost beyond 25 ms).
+    Serial.print(F(" worst="));
+    Serial.print(stallWorstName);
+    Serial.print(':');
+    Serial.print(stallWorstUs);
+    Serial.print(F(" stalls="));
+    Serial.print(stallCount);
+    // Log queue: bytes waiting now, the most ever waiting, lines dropped
+    Serial.print(F(" logQ="));
+    Serial.print(logQHead - logQTail);
+    Serial.print('/');
+    Serial.print(logQPeak);
+    Serial.print(F(" logDrop="));
+    Serial.println(logQDropped);
+    stallWorstUs = 0;
+    stallWorstName = "-";
   }
 
   // Start HUD Loop Frequency
   if (execute_hud) {
     execute_hud = false;
-    updateHud();
+    STALL_T("hud", updateHud());
   }
 }

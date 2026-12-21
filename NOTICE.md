@@ -31,7 +31,7 @@ All versions are pinned in [toolchain.md](toolchain.md).
 | Component | Licence | In this repo as | Used by |
 |---|---|---|---|
 | [ArduinoCore-sam](https://github.com/arduino/ArduinoCore-sam) | LGPL-2.1-or-later (per source headers; the repo has no `LICENSE` file) | submodule | firmware (linked) |
-| [SD](https://github.com/arduino-libraries/SD) | **GPL-3.0-or-later** | submodule | firmware (linked) |
+| [SD](https://github.com/arduino-libraries/SD) | **GPL-3.0-or-later** | source in `third_party/`, **modified** (`third_party/SD/VENDORED.md`) | firmware (linked) |
 | [DueTimer](https://github.com/ivanseidel/DueTimer) | MIT, (c) 2015 Ivan Seidel | submodule | firmware (linked) |
 | I2Cdev | MIT, (c) 2013 Jeff Rowberg | source in `third_party/` | firmware (linked) |
 | MPU9150 | MIT, (c) 2012 Jeff Rowberg | source in `third_party/` | firmware (linked) |
@@ -43,7 +43,8 @@ All versions are pinned in [toolchain.md](toolchain.md).
 
 Each library keeps its own licence and copyright notice; none of them is
 relicensed by this file. The submodules carry their own `LICENSE` files where
-upstream provides one.
+upstream provides one; so does the vendored `SD`, whose changed files say so in
+their headers.
 
 If you distribute the packaged GUI (`gui/build_exe.ps1`), the bundle contains Qt
 under the LGPL, which carries its own obligations (notices, and the ability to
