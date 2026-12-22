@@ -10,6 +10,24 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## MPU-9150 run-time reads are bit-banged; Wire kept for configuration and HUD
+
+**2026-12-21 · Status: implemented, flashed, bench-tested; not yet driven**
+
+Read through `Wire` and the SAM3X TWI controller, the MPU was left holding SDA
+low 5–11 times an hour on the bench (3–10 in old Chuckwalla logs), freezing the
+loop for up to 0.9 s. Faster recovery only shortened the freeze; the project owner
+wanted the bus fixed. With software I2C on the same pins at the same 100 kHz
+the lock-ups stopped: none in 1 h, then none in 2 h on the final code, with
+39 refused transfers recovered by an immediate retry. That is a correlation:
+the step in `Wire` or the controller that causes it is not traced.
+
+The project owner chose to keep `Wire` for now: it does the MPU's setup,
+recovery and shutdown through the vendored library, and `Wire1` drives the HUD,
+which stays. Costs: about 1.1 ms more CPU per 10 ms tick, and the HUD can no
+longer be plugged into 20/21. Dropping `Wire` altogether is open, and would
+need the HUD removed or moved to software too.
+
 ## Backfill budget 7 000 B/s; replay never blocks the UART
 
 **2026-12-21 · Status: implemented, flashed, bench-tested**

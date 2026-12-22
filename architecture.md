@@ -11,7 +11,7 @@ Every performance figure here is **measured on this hardware**, not a datasheet
 value, unless marked otherwise. Where a datasheet and a measurement disagree,
 the measurement is recorded and the datasheet value is noted as wrong.
 
-Last updated 2026-11-29.
+Last updated 2026-12-21.
 
 ---
 
@@ -20,7 +20,7 @@ Last updated 2026-11-29.
 ```
                       ┌──────────── Arduino Due (SAM3X8E, 84 MHz, 3.3 V) ───────────┐
                       │                                                             │
-  MPU-9150 ──I2C──────┤ Wire  (20 SDA / 21 SCL)   0x68 + 0x0C      INT → D5         │
+  MPU-9150 ──I2C──────┤ soft I2C (20 SDA / 21 SCL) 0x68 + 0x0C     INT → D5         │
   (gyro/accel/mag)    │                                                             │
                       │                                                             │
   GPS rx ────NMEA─────┤ Serial2  @115200                           1PPS → D22       │
@@ -401,7 +401,53 @@ this rate, so it is not the limit yet.
 
 The same probe caught the other loop stall: an IMU I2C wedge at 72 s held
 `loop()` for ~0.8 s before the recovery freed the bus (`imuRecov` +1; 9 in an
-earlier 2 h run, about one every 13 min). Not fixed.
+earlier 2 h run, about one every 13 min). Fixed below.
+
+### IMU bus lock-ups and the software I2C reads (2026-12-21)
+
+Bench soaks (an hour each, the last one two), logged on the programming port,
+with the pins and the MPU's registers read at every lock-up:
+
+| run-time reads | lock-ups | longest `loop()` freeze |
+|---|---|---|
+| `Wire`, 100 kHz, original recovery (after 500 ms) | 8 | 0.9 s |
+| `Wire`, 100 kHz, bus freed at the first failure | 11 | 0.17 s (0.68 s for one at boot) |
+| `Wire`, 400 kHz, bus freed at the first failure | 5 | 0.18 s |
+| **software I2C, 100 kHz** | **0** | **no IMU stall** |
+| **software I2C, 100 kHz, with the retry (final), 2 h** | **0** | **no IMU stall** |
+
+Every lock-up was the MPU holding SDA low until it was clocked free. Where its
+registers could be read before re-initialising, it had not reset. A failed
+`Wire` read costs about 113 ms in timeouts, which is what froze the loop. Old
+Chuckwalla logs show the same lock-ups at 3–10 an hour, so this is not new.
+
+The reads (`imuReadRegs()`) now drive the pins directly; `Wire` is kept for
+configuration, and `Wire1` for the HUD. **What is shown is only that the
+lock-ups stop when `Wire` and the TWI controller are out of the read path.**
+Which step in them causes it is not traced, and neither is why the MPU still
+refuses some transfers. The first software hour had 7 refused accel/gyro reads
+(address or register byte NACKed), each clean by the next sample. Refusals are
+now retried at once: in the final 2 h run the retry recovered 39 (about 20 an
+hour, over every IMU read, magnetometer included) and no accel/gyro read failed:
+`imuErr`, `imuRecov`, `imuJump` and `nmeaBad` were all 0. A magnetometer read
+that fails twice is not counted anywhere. The bench had no GPS
+fix and no vibration; it has not been driven.
+
+The only `loop()` stall after boot in those 2 h was one 247 ms `sdFlush`, and
+the first software hour had one of 194 ms: the SD side is not entirely free of
+stalls. Not investigated.
+
+The cost is CPU: the IMU step takes about 4.0 ms (4.3 worst) of each 10 ms tick,
+against 2.9 ms through `Wire`. Both wait for the transfer to finish.
+
+A lock-up is still handled if one happens: the bus is freed on the first failed
+read, the MPU re-initialised only if it lost its configuration, and a failed
+recovery retried after 1, 2, 4 ... 30 s. A failed read no longer feeds the
+previous sample to the filter as if it were new. Heartbeat fields: `imuRecov`
+(lock-ups and other recoveries), `imuLight` (those needing only the bus freed),
+`imuErr` (accel/gyro reads that failed even after the retry), `imuRetry`
+(refusals the retry recovered), `imuGlitch` (failure runs that cleared alone),
+`imuJump` (impossible gyro steps).
 
 ### SD download (block protocol, not a stream)
 
@@ -601,12 +647,12 @@ retry), so this is a resilience gap, not a bug.
 ### 5. No hardware watchdog or reset-cause reporting
 
 There is an application-level stall watchdog for IMU `DATA_RDY`
-(`tsl_daq_tlm_hud.ino:7194`), but the SAM3X WDT is unused and `RSTC`/`RSTTYP` is
+(`IMU_STALL_MS`), but the SAM3X WDT is unused and `RSTC`/`RSTTYP` is
 never read. A firmware hang is unrecoverable without a power cycle, and after
-any reset there is no record of *why*. Note the known I2C wedge (SDA held low
-after a soft reset) is only recoverable by power cycle, so a WDT would not fix
-that specific failure — but it would recover a hang, and reset-cause reporting
-would end the guessing.
+any reset there is no record of *why*. A WDT would not help the known I2C
+wedge at boot (SDA held low after a soft reset; `i2cBusRecover()` clocks it
+free, though some have needed a power cycle) — but it would recover a hang, and
+reset-cause reporting would end the guessing.
 
 ### 6. The magnetometer is logged and transmitted but has no consumer
 

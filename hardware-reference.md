@@ -5,7 +5,7 @@ order, and what has been ruled out. Measured performance figures live in
 `architecture.md`; this file is the parts list plus the wiring and bench
 gotchas that are easy to get wrong.
 
-Last updated 2026-12-20.
+Last updated 2026-12-21.
 
 ---
 
@@ -50,7 +50,7 @@ CMake target does both. BOSSA 1.9.1 wants attached option values
 
 | | |
 |---|---|
-| Bus | `Wire` — pin 20 (SDA) / 21 (SCL) |
+| Bus | pin 20 (SDA) / 21 (SCL), 100 kHz: **run-time reads by software I2C**, `Wire` for configuration only |
 | Addresses | MPU `0x68`; AK8975 strapped at **`0x0C`** on this part (WHO_AM_I reads `0x48`) |
 | Interrupt | D5 |
 | Filter | `setDLPFMode(3)` → 44 Hz accel / 42 Hz gyro bandwidth |
@@ -70,6 +70,20 @@ source**, which makes it the highest supply-risk component in the build. And
 the 20/21 bus has a history of wedging (SDA held low after a soft reset,
 recoverable only by a power cycle) — which is why the HUD was deliberately put
 on `Wire1` instead of sharing this bus.
+
+**The run-time reads are bit-banged on purpose (since 2026-12-21).** Read
+through `Wire` and the SAM3X TWI controller, the MPU was left holding SDA low
+mid-byte 5–11 times an hour, each time freezing the main loop; bit-banged at
+the same 100 kHz it did not happen (`architecture.md`, "IMU bus lock-ups").
+What in `Wire` or the controller causes it is not traced. Consequences:
+
+- After `setup()` the pins belong to `softI2cTake()`. Any `Wire` use on 20/21
+  must call `Wire.begin()` first and `softI2cTake()` after, as `imuRecover()`
+  and `mpuShutdown()` do.
+- **The HUD no longer works on 20/21**, only on `Wire1`; the boot log says so
+  if it finds one there.
+- The MPU still refuses (NACKs) about 20 transfers an hour, cause unknown. Each is
+  retried at once and counted in the heartbeat's `imuRetry`.
 
 ### GPS receiver
 
@@ -335,8 +349,8 @@ function.
 | D16 (TX2) | Serial2 TX | GPS RX | Not confirmed in the code (only reads seen) |
 | D17 (RX2) | Serial2 RX, 115200 | GPS TX | NMEA `$GPRMC` |
 | D22 | 1PPS interrupt | GPS 1PPS | |
-| D20 (SDA) | I2C `Wire` | MPU-9150 SDA | `0x68`; mag at `0x0C` |
-| D21 (SCL) | I2C `Wire` | MPU-9150 SCL | |
+| D20 (SDA) | I2C, software reads (`Wire` for setup) | MPU-9150 SDA | `0x68`; mag at `0x0C` |
+| D21 (SCL) | I2C, software reads (`Wire` for setup) | MPU-9150 SCL | |
 | D5 | Interrupt | MPU-9150 INT | |
 | D70 (SDA1) | I2C `Wire1` | HUD SDA | `0x30` |
 | D71 (SCL1) | I2C `Wire1` | HUD SCL | Kept off the MPU's bus on purpose |

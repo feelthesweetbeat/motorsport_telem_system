@@ -12,7 +12,7 @@ the day's main result, not complete logs.
 
 ## 2026-12-21
 
-Committed and pushed the 2026-12-20 work. Backfill was bound by its 5 000 B/s budget, not the card; higher budgets had cost GPS sentences because replay writes blocked on a full UART. Replay now writes only when the TX ring has room and live will not be delayed, from every loop pass. Card backfill at 10 Hz: 92 frames/s at the new 7 000 default (104 at 8 000), no GPS or live loss. The LPX link drops frames from 9 000 up, so that is the ceiling.
+Pushed the 2026-12-20 work. Backfill was bound by its 5 000 B/s budget; replay now never blocks the UART, giving 92 frames/s from the card at the new 7 000 default. The LPX link drops frames from 9 000 up. Traced the IMU stalls: read through `Wire`, the MPU held SDA low 5-11 times an hour, freezing the loop. Its run-time reads are now bit-banged; `Wire` stays for configuration and the HUD. A 2 h soak: no lock-ups or IMU stalls, 39 refused transfers recovered by a retry. Root cause inside `Wire` not traced; not yet driven.
 
 ## 2026-12-20
 

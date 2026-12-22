@@ -104,6 +104,7 @@ bool hudReady = false;          // false if the HUD is not plugged in
 // wedge costs well under a lap.
 #define IMU_FAIL_LIMIT        20
 #define IMU_STALL_MS         500
+#define IMU_I2C_HZ        100000     // Wire clock, used for MPU-9150 configuration
 
 #define IMU_GYRO_FS         MPU9150_GYRO_FS_500
 #define IMU_ACCEL_FS        MPU9150_ACCEL_FS_4
@@ -219,6 +220,14 @@ bool imuReady = false;  // set true once the IMU is configured and streaming
 uint16_t imuFailCount = 0;      // consecutive failed reads
 uint16_t imuRecoverCount = 0;   // how many times the bus has been un-wedged
 uint32_t imuLastSampleMs = 0;   // last time a sample was actually read
+// Bus health, on the heartbeat (imuErr=, imuGlitch=, imuJump=). A marginal
+// connection shows as scattered failed reads that clear by themselves and as
+// corrupted samples that read "successfully"; a part or firmware fault as
+// clean runs ending in a hard failure. See imuEvent().
+uint32_t imuReadErrs = 0;       // failed accel/gyro reads since boot (retry too)
+uint32_t imuRetried = 0;        // refused transfers that the retry recovered
+uint16_t imuGlitches = 0;       // failure runs that cleared without a recovery
+uint32_t imuJumps = 0;          // samples with a physically impossible gyro jump
 int16_t accel_lin[3];         // [x, y, z]            accel sensor measurements
 int16_t ang_rate[3];         // [x, y, z]            accel sensor measurements
 int16_t mag_vec[3];         // [x, y, z]            accel sensor measurements
@@ -1003,9 +1012,17 @@ static void mpuRepointMagnetometer() {
 // can leave a device holding SDA low, wedging the bus so the next boot cannot
 // reach the MPU at all (seen on this bench: "MPU9150 connection failed" until
 // a full power cycle). Stopping the master and sleeping the part avoids that.
+static void softI2cTake();
+// A failed recovery is retried with a growing wait, rather than leaving the
+// IMU off for the rest of the session as it used to. 0 = none pending.
+static uint32_t imuRetryAtMs = 0;
+static uint32_t imuRetryWaitMs = 0;
+
 static void mpuShutdown() {
+  Wire.begin();                 // the pins back to the TWI for the library calls
   detachInterrupt(digitalPinToInterrupt(MPU_INT_PIN));
   imuReady = false;
+  imuRetryAtMs = 0;             // a pending retry must not start it up again
   mpu.setIntEnabled(0x00);
 
   // Stop the aux master polling the magnetometer, then power the AK8975 down
@@ -1019,6 +1036,7 @@ static void mpuShutdown() {
   mpu.setI2CBypassEnabled(false);
 
   mpu.setSleepEnabled(true);
+  softI2cTake();                // the heartbeat still reads WHO_AM_I
 }
 
 // Re-establish the IMU after the I2C bus has been found wedged mid-session.
@@ -1036,7 +1054,10 @@ static bool imuRecover() {
   bool wasWedged = i2cBusRecover();
   Wire.begin();
   mpu.initialize();
-  if (!mpu.testConnection()) return false;
+  if (!mpu.testConnection()) {
+    softI2cTake();                        // leave the pins to the software reads
+    return false;
+  }
   mpu.setFullScaleGyroRange(IMU_GYRO_FS);
   mpu.setFullScaleAccelRange(IMU_ACCEL_FS);
   mpu.setDLPFMode(3);
@@ -1044,11 +1065,217 @@ static bool imuRecover() {
   mpu.setSleepEnabled(false);
   mpuRepointMagnetometer();
   mpu.setIntEnabled(0x01);
+  softI2cTake();                          // run-time reads in software again
   attachInterrupt(digitalPinToInterrupt(MPU_INT_PIN), imuDataReady, RISING);
   imuReady = true;
   Serial.print(F("IMU recovered"));
   Serial.println(wasWedged ? F(" (bus was wedged)") : F(""));
   return true;
+}
+
+// SDA (bit 0) and SCL (bit 1) as the pins actually sit, read from the PIO
+// even while the TWI peripheral owns them. Idle is 3; SDA held low is 2.
+static uint8_t i2cPins() {
+  const PinDescription& sda = g_APinDescription[I2C_SDA_PIN];
+  const PinDescription& scl = g_APinDescription[I2C_SCL_PIN];
+  return ((sda.pPort->PIO_PDSR & sda.ulPin) ? 1 : 0) |
+         ((scl.pPort->PIO_PDSR & scl.ulPin) ? 2 : 0);
+}
+
+// ---- Software I2C for the MPU's run-time reads ----
+//
+// The run-time reads drive pins 20/21 directly (open-drain outputs, the board's
+// 1.5 kOhm pull-ups doing the rest) instead of going through Wire and the
+// SAM3X TWI controller. Through Wire the MPU was left holding SDA mid-byte 5-11
+// times an hour; bit-banged, an hour ran with none. The MPU still refuses about
+// 7 transfers an hour (NACK), which here costs one retry. Which step inside
+// Wire or the controller turned a refusal into a wedge has not been traced.
+//
+// Configuration (setup, recovery, shutdown) still goes through Wire and the
+// MPU9150 library; softI2cTake() moves the pins back to software afterwards.
+#define SOFT_I2C_HALF_US  5        // 100 kHz, the same clock the TWI used
+static Pio*     sPio = nullptr;
+static uint32_t sSda = 0, sScl = 0;
+static bool     sStuck = false;    // SCL never came back high (clock held)
+
+static void softI2cTake() {
+  const PinDescription& sda = g_APinDescription[I2C_SDA_PIN];
+  const PinDescription& scl = g_APinDescription[I2C_SCL_PIN];
+  sPio = sda.pPort;                       // both on PIOB
+  sSda = sda.ulPin;
+  sScl = scl.ulPin;
+  sPio->PIO_CODR = sSda | sScl;           // the latch is low: enabling = pulling low
+  sPio->PIO_ODR  = sSda | sScl;           // released; the pull-ups hold them high
+  sPio->PIO_PER  = sSda | sScl;           // PIO, not the TWI peripheral
+}
+
+static inline void sHalf()  { delayMicroseconds(SOFT_I2C_HALF_US); }
+static inline void sSdaLow() { sPio->PIO_OER = sSda; }
+static inline void sSdaRel() { sPio->PIO_ODR = sSda; }
+static inline void sSclLow() { sPio->PIO_OER = sScl; }
+static inline bool sSdaIn()  { return sPio->PIO_PDSR & sSda; }
+static inline void sSclRel() {
+  sPio->PIO_ODR = sScl;
+  if (sStuck) return;                     // already timed out: wait only once
+  const uint32_t t = micros();
+  while (!(sPio->PIO_PDSR & sScl))        // clock stretching, or a held clock
+    if (micros() - t > 1000) { sStuck = true; return; }
+}
+
+static bool sStart() {
+  if (!sSdaIn() || !(sPio->PIO_PDSR & sScl)) return false;   // bus not idle
+  sSdaLow(); sHalf(); sSclLow(); sHalf();
+  return true;
+}
+static void sRestart() {
+  sSdaRel(); sHalf(); sSclRel(); sHalf(); sSdaLow(); sHalf(); sSclLow(); sHalf();
+}
+static void sStop() {
+  sSdaLow(); sHalf(); sSclRel(); sHalf(); sSdaRel(); sHalf();
+}
+static bool sWrite(uint8_t b) {           // true = ACKed
+  for (uint8_t i = 0; i < 8; i++, b <<= 1) {
+    if (b & 0x80) sSdaRel(); else sSdaLow();
+    sHalf(); sSclRel(); sHalf(); sSclLow();
+  }
+  sSdaRel(); sHalf(); sSclRel(); sHalf();
+  const bool ack = !sSdaIn();
+  sSclLow();
+  return ack;
+}
+static uint8_t sRead(bool ack) {
+  uint8_t b = 0;
+  sSdaRel();
+  for (uint8_t i = 0; i < 8; i++) {
+    sHalf(); sSclRel(); sHalf();
+    b = (uint8_t)((b << 1) | (sSdaIn() ? 1 : 0));
+    sSclLow();
+  }
+  if (ack) sSdaLow(); else sSdaRel();
+  sHalf(); sSclRel(); sHalf(); sSclLow();
+  sSdaRel();
+  return b;
+}
+
+// n on success; otherwise -1 bus not idle at START, -2 SCL held low,
+// -3 address NACKed, -4 register NACKed, -5 read address NACKed.
+static int8_t softI2cRead(uint8_t addr, uint8_t reg, uint8_t n, uint8_t* buf) {
+  sStuck = false;
+  if (!sStart()) return -1;
+  int8_t rc = 0;
+  if (!sWrite((uint8_t)(addr << 1))) rc = -3;
+  else if (!sWrite(reg)) rc = -4;
+  else {
+    sRestart();
+    if (!sWrite((uint8_t)((addr << 1) | 1))) rc = -5;
+    else for (uint8_t i = 0; i < n; i++) buf[i] = sRead(i + 1 < n);
+  }
+  sStop();
+  if (sStuck) rc = -2;
+  return rc ? rc : (int8_t)n;
+}
+
+// The MPU's run-time register reads. A refused transfer is ended with a STOP
+// and tried once more; a second failure returns the first one's code. A held
+// SDA makes the retry fail at START, leaving the caller to free the bus.
+static int8_t imuReadRegs(uint8_t reg, uint8_t n, uint8_t* buf) {
+  const int8_t rc = softI2cRead(MPU_ADDR, reg, n, buf);
+  if (rc == (int8_t)n) return rc;
+  if (softI2cRead(MPU_ADDR, reg, n, buf) != (int8_t)n) return rc;
+  imuRetried++;
+  return (int8_t)n;
+}
+
+// The first failed read of the current run of failures, for imuEvent().
+static uint32_t imuEpMs = 0;
+static int8_t   imuEpGot = 0;
+static uint8_t  imuEpPins = 3;
+
+// One wedge, diagnosed and recovered, logged on the USB port as [imu] lines.
+// The state is read BEFORE recovery touches anything: the pins say whether a
+// device is holding the bus, and
+// PWR_MGMT_1 whether the MPU reset itself - it powers up asleep (0x40), so a
+// brown-out or a supply that broke contact shows as SLEEP set and DATA_RDY
+// stopped, with the bus itself fine.
+static uint16_t imuLightRecovers = 0;   // bus freed, MPU configuration intact
+
+static void imuEvent(const __FlashStringHelper* why) {
+  const uint32_t t0 = millis();
+  const uint8_t pins = i2cPins();
+  // Every wedge seen when these reads went through Wire (2026-12-21) was the
+  // MPU holding SDA low mid-byte (pins=2), with every register read failing
+  // until the bus was clocked free. So free the bus FIRST, then probe: the
+  // registers then say whether the MPU kept its configuration (it was only
+  // stuck on the bus) or reset (a power event).
+  bool freed = false;
+  if (!(pins & 1)) {
+    freed = i2cBusRecover();
+    softI2cTake();
+  }
+  uint8_t who = 0, pwr = 0, ien = 0;
+  const int8_t nw = imuReadRegs(MPU9150_RA_WHO_AM_I, 1, &who);
+  const int8_t np = imuReadRegs(MPU9150_RA_PWR_MGMT_1, 1, &pwr);
+  const int8_t ni = imuReadRegs(MPU9150_RA_INT_ENABLE, 1, &ien);
+  const uint32_t tProbe = millis() - t0;
+  const bool intact = (nw == 1 && who == MPU_ADDR && np == 1 && !(pwr & 0x40) &&
+                       ni == 1 && ien == 0x01);
+  Serial.print(F("[imu] event "));
+  Serial.print(why);
+  Serial.print(F(" #"));
+  Serial.print(imuRecoverCount);
+  Serial.print(F(" up="));
+  Serial.print(t0);
+  Serial.print(F(" sinceOk="));
+  Serial.print(imuLastSampleMs ? (long)(t0 - imuLastSampleMs) : -1L);
+  Serial.print(F(" errs="));
+  Serial.print(imuReadErrs);
+  Serial.print(F(" | first fail: "));
+  if (imuEpMs) {
+    Serial.print(t0 - imuEpMs);
+    Serial.print(F(" ms ago got="));
+    Serial.print(imuEpGot);
+    Serial.print(F(" pins="));
+    Serial.print(imuEpPins);
+  } else {
+    Serial.print(F("none"));
+  }
+  Serial.print(F(" | now pins="));
+  Serial.print(pins);
+  Serial.print(F(" who="));
+  if (nw == 1) Serial.print(who, HEX); else Serial.print('-');
+  Serial.print(F(" pwr="));
+  if (np == 1) Serial.print(pwr, HEX); else Serial.print('-');
+  Serial.print(F(" ien="));
+  if (ni == 1) Serial.print(ien, HEX); else Serial.print('-');
+  Serial.print(F(" freed="));
+  Serial.print(freed ? 1 : 0);
+  Serial.print(F(" probe="));
+  Serial.print(tProbe);
+  Serial.println(F("ms"));
+
+  // Configuration intact and the interrupt still attached: freeing the bus
+  // was the whole repair. Otherwise the full re-initialisation (~70 ms).
+  const uint32_t t1 = millis();
+  const bool light = intact && imuReady;
+  const bool ok = light ? true : imuRecover();
+  if (light) imuLightRecovers++;
+  Serial.print(F("[imu] recover "));
+  Serial.print(ok ? (light ? F("ok (bus only)") : F("ok (full)")) : F("FAILED"));
+  Serial.print(F(" in "));
+  Serial.print(millis() - t1);
+  Serial.print(F(" ms, pins="));
+  Serial.println(i2cPins());
+  imuEpMs = 0;
+  imuFailCount = 0;
+  if (ok) {
+    imuRetryAtMs = 0;
+    imuRetryWaitMs = 0;
+  } else {
+    imuRetryWaitMs = imuRetryWaitMs ? imuRetryWaitMs * 2 : 1000;
+    if (imuRetryWaitMs > 30000) imuRetryWaitMs = 30000;
+    imuRetryAtMs = millis() + imuRetryWaitMs;
+    if (imuRetryAtMs == 0) imuRetryAtMs = 1;
+  }
 }
 
 /* ----= GPS-Disciplined Clock Methods =--- */
@@ -6274,10 +6501,9 @@ static void handleRefCommand(const char* line) {
 // of I2C writes in initializeHUD231(), and this rig already has history with a
 // stalled I2C bus, so probe for the first driver IC before committing.
 //
-// Both buses are tried. Wire1 (the pins silkscreened SDA1/SCL1) is preferred
-// because it keeps the display off the MPU's bus, but the HUD's 0x30/0x31
-// collides with nothing on either (MPU 0x68, magnetometer 0x0C), so the wiring
-// does not have to be a compile-time decision.
+// It must be on Wire1 (the pins silkscreened SDA1/SCL1). Pins 20/21 belong to
+// the software I2C once the IMU is running, so a HUD there would time out on
+// every write; it is still probed for, to say so rather than "not detected".
 TwoWire* hudBus = nullptr;
 
 static bool hudProbe() {
@@ -6288,10 +6514,8 @@ static bool hudProbe() {
     return true;
   }
   Wire.beginTransmission(HUD_ADDR_PRIMARY);   // Wire is already up for the MPU
-  if (Wire.endTransmission() == 0) {
-    hudBus = &Wire;
-    return true;
-  }
+  if (Wire.endTransmission() == 0)
+    Serial.println(F("HUD found on 20/21, which the IMU reads own - move it to SDA1/SCL1"));
   return false;
 }
 
@@ -7513,6 +7737,8 @@ void setup() {
     Serial.println(F("I2C bus was wedged (SDA held low) - recovered"));
   }
   Wire.begin();
+  // Wire carries configuration only; the clock survives recovery's begin().
+  Wire.setClock(IMU_I2C_HZ);
 
   // Put the MPU into a known state rather than inheriting whatever survived a
   // soft reset; initialize() alone does not reset the device.
@@ -7526,14 +7752,12 @@ void setup() {
   if (hudReady) {
     myHUD.begin(*hudBus);
     myHUD.clearAll();
-    Serial.print(F("HUD ready on "));
-    Serial.print(hudBus == &Wire1 ? F("Wire1 (SDA1/SCL1)") : F("Wire (20/21)"));
-    Serial.println(F(" at 0x30/0x31"));
+    Serial.println(F("HUD ready on Wire1 (SDA1/SCL1) at 0x30/0x31"));
     Serial.println(F("HUD self-test: all segments on..."));
     hudSelfTest();
     Serial.println(F("HUD self-test done"));
   } else {
-    Serial.println(F("HUD not detected on either I2C bus (0x30) - continuing without it"));
+    Serial.println(F("No HUD on Wire1 (0x30) - continuing without it"));
   }
 
   // Initialize SD card logging; if the card is missing or init fails, keep
@@ -7692,6 +7916,9 @@ void setup() {
   Serial.println(accel_range);
   Serial.print("Gyro Full Scale Range: ");
   Serial.println(gyro_range);
+  // Configuration done through Wire; the run-time reads go in software.
+  softI2cTake();
+  Serial.println(F("IMU reads: software I2C on 20/21"));
 
   // configure LED for output
   pinMode(TX_LED_PIN, OUTPUT);
@@ -7975,24 +8202,64 @@ void loop() {
       // indistinguishable from a stationary car - which is exactly how a wedge
       // stayed invisible.
       uint8_t m6[14];
-      if (I2Cdev::readBytes(MPU_ADDR, MPU9150_RA_ACCEL_XOUT_H, 14, m6) == 14) {
+      const int8_t got = imuReadRegs(MPU9150_RA_ACCEL_XOUT_H, 14, m6);
+      const bool fresh = (got == 14);
+      if (fresh) {
+        if (imuFailCount) {          // a run of failures that cleared by itself
+          imuGlitches++;
+          Serial.print(F("[imu] glitch: "));
+          Serial.print(imuFailCount);
+          Serial.print(F(" failed reads, first got="));
+          Serial.print(imuEpGot);
+          Serial.print(F(" pins="));
+          Serial.print(imuEpPins);
+          Serial.print(F(", cleared after "));
+          Serial.print(millis() - imuEpMs);
+          Serial.println(F(" ms"));
+          imuEpMs = 0;
+        }
         imuFailCount = 0;
         imuLastSampleMs = millis();
+        int16_t g[3];
+        g[0] = (int16_t)((uint16_t)m6[8]  << 8 | m6[9]);
+        g[1] = (int16_t)((uint16_t)m6[10] << 8 | m6[11]);
+        g[2] = (int16_t)((uint16_t)m6[12] << 8 | m6[13]);
+        // 16000 counts (65.5 LSB/dps, so ~240 deg/s) of change in one 5 ms
+        // sample: through the 42 Hz DLPF no car motion does that, a flipped
+        // high bit on a marginal bus does (16384 or 32768 counts).
+        for (uint8_t k = 0; k < 3; k++)
+          if (abs((int32_t)g[k] - ang_rate[k]) > 16000) { imuJumps++; break; }
         accel_lin[0] = (int16_t)((uint16_t)m6[0]  << 8 | m6[1]);
         accel_lin[1] = (int16_t)((uint16_t)m6[2]  << 8 | m6[3]);
         accel_lin[2] = (int16_t)((uint16_t)m6[4]  << 8 | m6[5]);
         // m6[6..7] is temperature, skipped
-        ang_rate[0]  = (int16_t)((uint16_t)m6[8]  << 8 | m6[9]);
-        ang_rate[1]  = (int16_t)((uint16_t)m6[10] << 8 | m6[11]);
-        ang_rate[2]  = (int16_t)((uint16_t)m6[12] << 8 | m6[13]);
-      } else if (++imuFailCount >= IMU_FAIL_LIMIT) {
-        imuFailCount = 0;
-        imuRecoverCount++;
-        imuRecover();
+        ang_rate[0] = g[0];
+        ang_rate[1] = g[1];
+        ang_rate[2] = g[2];
+      } else {
+        imuReadErrs++;
+        if (imuFailCount == 0) {
+          imuEpMs = millis();
+          imuEpGot = got;
+          imuEpPins = i2cPins();
+        }
+        ++imuFailCount;
+        // SDA still low once the read has given up, and again 20 us later:
+        // the MPU is holding the bus, and no read can succeed until it is
+        // clocked free. Do it now rather than after IMU_STALL_MS.
+        bool held = !(i2cPins() & 1);
+        if (held) { delayMicroseconds(20); held = !(i2cPins() & 1); }
+        if (held) {
+          imuRecoverCount++;
+          imuEvent(F("held"));
+        } else if (imuFailCount >= IMU_FAIL_LIMIT) {
+          imuRecoverCount++;
+          imuEvent(F("fail"));
+        }
       }
 
       uint8_t ext[10];
-      if (I2Cdev::readBytes(MPU_ADDR, MPU9150_RA_EXT_SENS_DATA_00, 10, ext) == 10) {
+      if (imuReadRegs(MPU9150_RA_EXT_SENS_DATA_00, 10, ext) == 10) {
         // ST1 bit 0 is DRDY and ST2 bit 2 is HOFL (overflow). The AK8975
         // datasheet requires checking DRDY: without it, reads land mid
         // conversion - or while SLV2 is re-arming CNTL - and return torn bytes.
@@ -8017,6 +8284,15 @@ void loop() {
             mag_vec[2] = mz;
           }
         }
+      } else if (imuReady) {
+        // The magnetometer read can meet a held bus too; free it here rather
+        // than losing the next inertial sample to it.
+        bool held = !(i2cPins() & 1);
+        if (held) { delayMicroseconds(20); held = !(i2cPins() & 1); }
+        if (held) {
+          imuRecoverCount++;
+          imuEvent(F("held-mag"));
+        }
       }
       imuSampleUtc = gpsDisciplinedUtc(sampleMicros);
 
@@ -8024,7 +8300,11 @@ void loop() {
       // period would be wrong whenever a loop runs late - and an EKF
       // integrating over the wrong interval is wrong in a way that looks like
       // sensor error, which is the hardest kind to find.
-      if (fuseLastSampleMicros != 0) {
+      //
+      // Only on a sample actually read. A failed read used to propagate the
+      // filter with the PREVIOUS sample as if it were new; skipping it lets the
+      // next good sample cover the interval instead, with fresh data.
+      if (fresh && fuseLastSampleMicros != 0) {
         const float dt = (float)(sampleMicros - fuseLastSampleMicros) * 1.0e-6f;
         fuseCollectStill(ang_rate, accel_lin);
         // Forward estimation runs after the still window has fixed UP, on the
@@ -8044,7 +8324,7 @@ void loop() {
         // while parked the fix is the thing that has stopped arriving.
         fuseZeroSpeed();
       }
-      fuseLastSampleMicros = sampleMicros;
+      if (fresh) fuseLastSampleMicros = sampleMicros;
     }
 
     // Stall watchdog. A wedge can also present as DATA_RDY simply stopping,
@@ -8053,8 +8333,13 @@ void loop() {
     if (imuReady && imuLastSampleMs && millis() - imuLastSampleMs > IMU_STALL_MS) {
       imuLastSampleMs = millis();
       imuRecoverCount++;
-      Serial.println(F("IMU silent - attempting recovery"));
-      imuRecover();
+      imuEvent(F("silent"));
+    }
+    // A recovery that failed is tried again, at 1, 2, 4 ... 30 s, instead of
+    // leaving the IMU off for the rest of the session.
+    if (!imuReady && imuRetryAtMs && (int32_t)(millis() - imuRetryAtMs) >= 0) {
+      imuRecoverCount++;
+      imuEvent(F("retry"));
     }
 
     // Read Analog Channels
@@ -8251,6 +8536,16 @@ void loop() {
     Serial.print(imuReady ? 1 : 0);
     Serial.print(F(" imuRecov="));
     Serial.print(imuRecoverCount);
+    Serial.print(F(" imuErr="));
+    Serial.print(imuReadErrs);
+    Serial.print(F(" imuRetry="));
+    Serial.print(imuRetried);
+    Serial.print(F(" imuGlitch="));
+    Serial.print(imuGlitches);
+    Serial.print(F(" imuJump="));
+    Serial.print(imuJumps);
+    Serial.print(F(" imuLight="));
+    Serial.print(imuLightRecovers);
     Serial.print(F(" tlmSeq="));
     Serial.print(tlmSeq);
     Serial.print(F(" tlmPaused="));
@@ -8266,7 +8561,12 @@ void loop() {
     Serial.print(mag_vec[1]); Serial.print(',');
     Serial.print(mag_vec[2]);
     Serial.print(F(" whoami=0x"));
-    Serial.print(mpu.getDeviceID(), HEX);
+    {
+      // WHO_AM_I bits 6:1, as MPU9150::getDeviceID() reports it (0x34).
+      uint8_t who = 0;
+      if (imuReadRegs(MPU9150_RA_WHO_AM_I, 1, &who) == 1) Serial.print((who >> 1) & 0x3F, HEX);
+      else Serial.print(F("--"));
+    }
     Serial.print(F(" pps="));
     Serial.print(ppsCount);
     Serial.print(F(" ppsPin="));
