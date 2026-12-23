@@ -125,6 +125,9 @@ X_FIELD = "uptime"
 # Pit lane limit offered by default. Circuits differ, so this is only a
 # starting point - the car clamps anything above 99 to fit a uint8_t.
 DEFAULT_PIT_SPEED_MPH = 35
+# The car repeats !GPS,0 every 5 s while its GPS receiver is silent; three
+# missed repeats and the warning is dropped.
+GPS_SILENT_HOLD_S = 16.0
 
 # The car's telemetry tick. Every tick is logged to its SD card; the radio
 # sends every Nth (the stride, carried in each frame's flags), so the live
@@ -1130,6 +1133,15 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         self.log_status.setStyleSheet("color:#909090;")
         v.addWidget(self.log_status)
 
+        # The receiver itself, not the fix: "no data" and "no satellites" look
+        # the same on every plot but need opposite remedies.
+        self.gps_status = QtWidgets.QLabel()
+        self.gps_status.setWordWrap(True)
+        v.addWidget(self.gps_status)
+        self._gps_silent_at = None       # when the car last said !GPS,0
+        self._gps_shown = None
+        self._show_gps(None)
+
         self.race_status = QtWidgets.QLabel("car: no ack yet")
         self.race_status.setWordWrap(True)
         self.race_status.setStyleSheet("color:#909090;")
@@ -1649,6 +1661,27 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         else:
             self._send_command(self.CMD_PIT_CLEAR)
 
+    def _show_gps(self, row):
+        """GPS state line: no data / no fix / fix. `row` None = nothing known."""
+        silent = (self._gps_silent_at is not None
+                  and time.time() - self._gps_silent_at < GPS_SILENT_HOLD_S)
+        if silent:
+            state = ("GPS: NO DATA from the receiver - check its power and "
+                     "wiring", "color:#ff5252;font-weight:bold;")
+        elif row is None or np.isnan(row.get("fixQual", np.nan)):
+            state = ("GPS: unknown", "color:#909090;")
+        elif row["fixQual"] == 0:
+            state = ("GPS: no fix, searching for satellites", "color:#ffb300;")
+        else:
+            sats = row.get("numSats", np.nan)
+            state = ("GPS: fix" + ("" if np.isnan(sats)
+                                   else ", %d satellites" % int(sats)),
+                     "color:#66bb6a;")
+        if state != self._gps_shown:
+            self._gps_shown = state
+            self.gps_status.setText(state[0])
+            self.gps_status.setStyleSheet(state[1])
+
     def _toggle_logging(self):
         """Start or stop SD logging on the car.
 
@@ -1850,6 +1883,12 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             # is why this is guarded rather than indexed.
             self.car_best_track = f[3].strip() if len(f) > 3 else ""
             self._sync_lap_status()
+            return
+        if text.startswith("!GPS,"):
+            # Repeated every 5 s while the receiver is silent, once on recovery.
+            self._gps_silent_at = (time.time() if text.startswith("!GPS,0")
+                                   else None)
+            self._show_gps(None)
             return
         if text.startswith("!LOG"):
             f = text.split(",")
@@ -2280,6 +2319,8 @@ class TelemetryWindow(QtWidgets.QMainWindow):
                 self._last_seq_seen = self.reader.last_seq
             self.reader.stop()
             self.reader = None
+        self._gps_silent_at = None
+        self._show_gps(None)
         self.car_logging = None
         self._sync_log_button()
 
@@ -2317,6 +2358,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         self.data[X_FIELD][i] = x
         self.count += 1
         self.rows_received += 1
+        self._show_gps(row)
 
     def _style_curve(self, curve):
         # Draw far fewer points than we hold: peak downsampling keeps spikes

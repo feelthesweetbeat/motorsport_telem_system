@@ -10,6 +10,10 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-22
+
+Removed the SD stalls: the log syncs every 10 s, one card write per loop pass; free space is found at startup; backfill starts never wait for the card. Soaked 2.6 h. The GPS had been silent since 2026-12-20; a USB replug revived it, cause unknown, and the car and GUI now report it. GPS bytes are collected by interrupt, so the heartbeat no longer costs sentences. With a fix, card backfill is about 50 frames/s, not 92. Not fixed: the HUD can freeze the loop just after boot (39 s once, 1 in 140 on test).
+
 ## 2026-12-21
 
 Pushed the 2026-12-20 work. Backfill was bound by its 5 000 B/s budget; replay now never blocks the UART, giving 92 frames/s from the card at the new 7 000 default. The LPX link drops frames from 9 000 up. Traced the IMU stalls: read through `Wire`, the MPU held SDA low 5-11 times an hour, freezing the loop. Its run-time reads are now bit-banged; `Wire` stays for configuration and the HUD. A 2 h soak: no lock-ups or IMU stalls, 39 refused transfers recovered by a retry. Root cause inside `Wire` not traced; not yet driven.

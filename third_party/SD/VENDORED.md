@@ -28,5 +28,15 @@ The firmware turns it on in `sdBegin()` and only touches the card when
 Cost: a write error the card reports only in CMD13 after programming is no
 longer seen at the write that caused it.
 
-Every changed line is marked `tsl_daq patch` in `src/SD.h`,
-`src/utility/Sd2Card.h` and `src/utility/Sd2Card.cpp`.
+## The patch: stepped sync and early allocation (2026-12-22)
+
+- `File::syncStep()`: `flush()` one card write at a time. Call it only while
+  `cardBusy()` is false; 1 = call again, 0 = synced, -1 = error. The FAT mirror
+  is written before the main copy and the cache stays dirty between the two, so
+  other card access between steps is safe.
+- `File::reserveFirst()`: allocates an empty file's first cluster at once, so
+  the search for free space does not happen inside the first write.
+
+Changed code is marked `tsl_daq patch` in `src/SD.h`, `src/File.cpp`, and
+`src/utility/`: `Sd2Card.h`, `Sd2Card.cpp`, `SdFat.h`, `SdFile.cpp`,
+`SdVolume.cpp`.

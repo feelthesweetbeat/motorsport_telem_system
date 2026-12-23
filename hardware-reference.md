@@ -5,7 +5,7 @@ order, and what has been ruled out. Measured performance figures live in
 `architecture.md`; this file is the parts list plus the wiring and bench
 gotchas that are easy to get wrong.
 
-Last updated 2026-12-21.
+Last updated 2026-12-22.
 
 ---
 
@@ -158,6 +158,15 @@ Gotchas from the datasheet:
   instead of about 1 s).
 - Logic is 3.3 V: not 5 V tolerant.
 
+> **It can go silent (2026-12-22).** From 2026-12-20 at the latest the Due got no
+> sentences and the 1PPS pulsed every 4.1 s; replugging the car's USB cured it.
+> Cause unknown. A board reset does not power-cycle the module. The sign is
+> `date=(none)` in the heartbeat: without a fix the module still sends a date.
+> Since then the car reports 3 s of silence on COM10 and to the pit (`!GPS,0`),
+> withdraws the last fix, and the GUI shows "NO DATA". Checked offline only, not
+> yet on the car with the GPS wire pulled.
+> The 1PPS started only about 20 s after the fourth satellite (seen once).
+
 > **Open items.** The module's configuration (20 Hz, 115200 baud, sentence
 > list) is stored in its own flash, and the command that set it is not in the
 > tree; if the module is ever replaced, it will come up at 1 Hz / 9600 baud.
@@ -167,7 +176,7 @@ Gotchas from the datasheet:
 
 SPI via the ICSP header, CS → **D4**, clocked at **12 MHz** (since 2026-12-17;
 4 to 21 MHz all bench-tested clean on this wiring, `architecture.md` has the
-sweep). Write buffer force-synced every 1000 ms.
+sweep). The log is synced to the card every 10 s.
 
 > **The card holds busy for 120–135 ms after a write about once a minute**
 > (measured 2026-12-20 on the SanDisk card fitted; the SD spec allows 250 ms).

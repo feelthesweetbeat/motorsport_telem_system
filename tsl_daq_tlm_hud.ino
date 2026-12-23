@@ -14,6 +14,65 @@
 
 //#if I2CDEV_IMPLEMENTATION == I2CDEV_ARDUINO_WIRE
 #include "Wire.h"
+
+/* ----= Serial Rings Serviced Every Millisecond =--- */
+// The core's serial rings are 128 bytes each way: 11 ms at 115200. That is
+// shorter than many things loop() does, and it cost data both ways:
+//   GPS in   - bytes arriving while loop() was busy were lost, a sentence
+//              every 2-5 s on the bench (nmeaBad, 2026-12-22).
+//   USB out  - a print longer than the ring waits for the wire. The heartbeat
+//              is ~560 characters, so every 2 s it held loop() for ~40 ms.
+// sysTickHook(), called by the core's 1 ms interrupt, now moves both between
+// the core's rings and these larger ones. Each ring has one writer and one
+// reader (loop() and the hook), so neither needs interrupts turned off.
+#define GPS_RX_BYTES 1024              // power of two; ~0.3 s of sentences
+static uint8_t gpsRx[GPS_RX_BYTES];
+static volatile uint16_t gpsRxHead = 0, gpsRxTail = 0;
+static volatile uint32_t gpsRxDropped = 0;     // bytes lost to a full ring
+static inline uint16_t gpsRxCount() {
+  return (uint16_t)(gpsRxHead - gpsRxTail) & (GPS_RX_BYTES - 1);
+}
+
+#define USB_TX_BYTES 1024              // power of two; holds one heartbeat
+class UsbLog : public Print {
+ public:
+  void begin(uint32_t baud) { Serial.begin(baud); }
+  // Waits only when the ring is full, which boot text can manage and loop()
+  // should not. Never call it with interrupts off or from an interrupt.
+  size_t write(uint8_t c) override {
+    const uint16_t next = (head_ + 1) & (USB_TX_BYTES - 1);
+    while (next == tail_) {}
+    buf_[head_] = c;
+    head_ = next;
+    return 1;
+  }
+  using Print::write;
+  void service() {                     // from sysTickHook() only
+    while (tail_ != head_ && Serial.availableForWrite() > 0) {
+      Serial.write(buf_[tail_]);
+      tail_ = (tail_ + 1) & (USB_TX_BYTES - 1);
+    }
+  }
+ private:
+  uint8_t buf_[USB_TX_BYTES];
+  volatile uint16_t head_ = 0, tail_ = 0;
+};
+static UsbLog usbLog;
+
+extern "C" int sysTickHook(void) {
+  while (Serial2.available() > 0) {
+    const uint8_t c = (uint8_t)Serial2.read();
+    const uint16_t next = (gpsRxHead + 1) & (GPS_RX_BYTES - 1);
+    if (next == gpsRxTail) { gpsRxDropped++; continue; }
+    gpsRx[gpsRxHead] = c;
+    gpsRxHead = next;
+  }
+  usbLog.service();
+  return 0;                            // 0: the core's own tick runs as usual
+}
+// Everything below prints through the ring. Writing to the real Serial from
+// loop() as well would give its ring two writers.
+#define Serial usbLog
 //#endif
 
 
@@ -132,7 +191,7 @@ bool hudReady = false;          // false if the HUD is not plugged in
 
 // Definitions/Globals for SD Card logging (Adafruit Micro SD breakout, SPI)
 #define SD_CS_PIN              4 // Chip select for the SD breakout
-#define SD_FLUSH_PERIOD_MS  1000 // how often to force-sync the write buffer to the card
+#define SD_FLUSH_PERIOD_MS  10000 // how often the log's size on the card is updated (a power cut loses at most this)
 #define STOP_CMD             'X' // sent on Serial1 to close the log and quiesce the IMU
 
 // Pit-wall -> car commands, single characters on Serial1 (case insensitive).
@@ -174,6 +233,12 @@ uint8_t gpsFixQual;             // 0 = no fix; transmitted so the
                                 // samples outright instead of
                                 // inferring them from position
 uint32_t gpsBadChecksums = 0;   // sentences rejected since boot
+// When a valid sentence last arrived. A receiver without a fix still sends
+// them, so silence means its power, its wiring or the module itself: it was
+// silent for two days in December 2026 and looked just like "no satellites".
+#define GPS_SILENT_MS 3000
+uint32_t gpsLastOkMs = 0;
+bool gpsSilent = false;
 uint8_t gpsNumSats;
 char gpsDate[7];
 float gpsHDOP;
@@ -368,8 +433,9 @@ void readGpsSerial() {
   char rc;
 
   // Pull data from serial port
-  while (Serial2.available() > 0 && newGpsData == false) {
-    rc = Serial2.read();
+  while (gpsRxTail != gpsRxHead && newGpsData == false) {
+    rc = (char)gpsRx[gpsRxTail];
+    gpsRxTail = (gpsRxTail + 1) & (GPS_RX_BYTES - 1);
 
     if (recvInProgress == true) {
       if (rc != endMarker) {
@@ -461,7 +527,7 @@ static bool sdBegin() {
 // episode; 8 kB is ample, and the heartbeat reports the peak (logQPeak).
 //
 // What can still wait: a write that crosses into a new cluster updates the
-// FAT (several card commands in a row), the 1 s sync, and the other SD users
+// FAT (several card commands in a row), and the other SD users
 // (venue load, best-lap save, LIST/GET). The probe's [stall] lines say if one
 // of them ever matters.
 #define LOG_Q_BYTES 8192               // power of two
@@ -547,8 +613,26 @@ static void logPump(bool block) {
   }
 }
 
+// The periodic sync, one card write per call and only into an idle card. Done
+// in one go (flush()) it was up to four writes, and the card starting its
+// housekeeping after the first left the next waiting in the loop: 194-267 ms,
+// about once in two hours (measured 2026-12-21).
+static bool logSyncAsked = false;       // sync now rather than when it is due
+static void logSync() {
+  static bool active = false;
+  if (!sdReady) { active = false; return; }
+  if (!active && !logSyncAsked && millis() - sdLastFlushMillis < SD_FLUSH_PERIOD_MS) return;
+  active = true;
+  if (SD.cardBusy()) return;
+  if (logFile.syncStep() == 1) return;    // more to write, on a later pass
+  active = false;
+  logSyncAsked = false;
+  sdLastFlushMillis = millis();
+}
+
 // Everything queued onto the card and synced: before closing the log, before
-// a download pauses logging, and before the backfill reads it back.
+// a download pauses logging. It waits for the card, so not for use while
+// driving: the backfill has its own way (fillOpenStep).
 static void logDrain() {
   logPump(true);
   if (sdReady) logFile.flush();
@@ -606,7 +690,7 @@ static void sdListFiles(const char* path) {
 // v2, which has rename() and multiple open files - a bigger change that would
 // touch the verified logging path.)
 #define SD_COPY_MAX_BYTES 8000000UL
-#define SD_COPY_CHUNK     4096
+#define SD_COPY_CHUNK     1024      // renames only; 4096 was faster but RAM is short
 
 static bool sdCopyFile(const char* src, const char* dst, uint32_t* whyTooBig) {
   File f = SD.open(src, FILE_READ);
@@ -899,6 +983,10 @@ static bool sdOpenNewLogFile() {
       // A new file invalidates every offset in the backfill index.
       fillIndexReset();
       logQueueReset(logFile.size());
+      // Search for free space here rather than in the first write, which
+      // stalled the loop for 1.7-1.9 s just after boot. A failure shows up
+      // as failed writes.
+      logFile.reserveFirst();
       return true;
     }
   }
@@ -1713,7 +1801,8 @@ static float ringSpanS() {
 //
 // Since 2026-12-21 the fill never blocks (fillTxOk) and runs every loop pass
 // (fillPump). Measured, 10 Hz from the card: 65 frames/s at 5000, 92 at 7000,
-// 104 at 8000, nmeaBad +0 and no live frame lost. At 9000 and above the LPX
+// 104 at 8000 and no live frame lost, but with the GPS silent. With it live
+// (2026-12-22) the card gives ~55 at any budget. At 9000 and above the LPX
 // link itself drops frames, live ones included: with no flow control the
 // radio, not the 11.5 kB/s UART, is the ceiling. 7000 leaves margin for MAC
 // retries on a weak link at the track.
@@ -1775,6 +1864,8 @@ bool     fillActive = false;
 uint32_t fillFrom = 0, fillTo = 0, fillSent = 0;
 File     fillFile;
 static uint8_t  fillStride = 1;       // send every Nth frame of the range
+static uint8_t  fillStage = 0;        // card fills: 0 = file open, else see fillOpenStep()
+static uint32_t fillNeedPos = 0;      // log offset that must be on the card first
 static bool     fillFromRam = false;  // serving from the RAM ring, not the card
 static uint32_t fillRamPos = 0;       // ring position of the next record
 // Where the time goes, printed on the USB port at the end of each fill.
@@ -1846,6 +1937,7 @@ static void fillEnd(const __FlashStringHelper* why) {
   }
   fillActive = false;
   fillFromRam = false;
+  fillStage = 0;
   fillPendN = 0;
 }
 
@@ -1913,14 +2005,44 @@ static void fillStart(uint32_t from, uint32_t to, uint8_t stride) {
     return;
   }
 
-  // Drain the queue and flush so everything requested is actually on the card,
-  // then open a second handle for reading. The log stays open for append the
-  // whole time: live logging must not stop just because the ground station is
-  // catching up.
-  logDrain();
+  // The file is opened later, by fillOpenStep(): what is asked for may still
+  // be in the queue, and putting it on the card here meant waiting for it.
+  fillNeedPos = logPos;
+  fillFrom = from;
+  fillTo = to;
+  fillSent = 0;
+  fillStage = 1;
+  fillActive = true;
+}
+
+// Gets a card fill ready without ever waiting for the card; called on every
+// loop pass while fillStage is not 0. Draining and flushing in one go was up
+// to five card writes, and one landing in the card's housekeeping held loop()
+// for 314 ms (measured 2026-12-22).
+//   1: the lines asked for leave the queue, as the log fills its blocks
+//   2: logSync() puts the file's new size on the card
+//   then a second handle is opened for reading. The log stays open for append
+//   the whole time: live logging must not stop just because the ground
+//   station is catching up.
+static void fillOpenStep() {
+  // logPos behind fillNeedPos: a new log was started in the meantime.
+  if (!sdReady || fillIdxCount == 0 || (int32_t)(logPos - fillNeedPos) < 0) {
+    Serial1.println(F("!ERR,no log to backfill from"));
+    fillEnd(F("cancelled"));
+    return;
+  }
+  if (fillStage == 1) {
+    const uint32_t written = logPos - (logQHead - logQTail);
+    if ((int32_t)(written - fillNeedPos) < 0) return;
+    logSyncAsked = true;
+    fillStage = 2;
+    return;
+  }
+  if (logSyncAsked || SD.cardBusy()) return;
   fillFile = SD.open(sdLogFileName, FILE_READ);
   if (!fillFile) {
     Serial1.println(F("!ERR,cannot open log for backfill"));
+    fillEnd(F("cancelled"));
     return;
   }
   // Binary search for the last entry at or before `from`, rather than
@@ -1929,7 +2051,7 @@ static void fillStart(uint32_t from, uint32_t to, uint8_t stride) {
   uint32_t lo = 0, hi = fillIdxCount - 1, i = 0;
   while (lo <= hi) {
     const uint32_t mid = lo + (hi - lo) / 2;
-    if (fillIdxSeq[fillIdxAt(mid)] <= from) {
+    if (fillIdxSeq[fillIdxAt(mid)] <= fillFrom) {
       i = mid;
       lo = mid + 1;
     } else {
@@ -1952,14 +2074,11 @@ static void fillStart(uint32_t from, uint32_t to, uint8_t stride) {
     if (fillBufPos > fillBufN) fillBufPos = fillBufN;
   }
 
-  fillFrom = from;
-  fillTo = to;
-  fillSent = 0;
-  fillActive = true;
+  fillStage = 0;
   Serial1.print(F("!FILLSTART,"));
-  Serial1.print(from);
+  Serial1.print(fillFrom);
   Serial1.print(',');
-  Serial1.print(to);
+  Serial1.print(fillTo);
   Serial1.print(',');
   Serial1.println(fillStride);
 }
@@ -2111,13 +2230,10 @@ static void fillPumpCard() {
       fillUsParse += micros() - tp;
       continue;
     }
-    // The GPS comes first. Its ring is 128 B (11 ms at 115200) and the
-    // receiver stops draining while a sentence waits to be parsed, so a
-    // GGA+RMC burst landing during a long fill overflowed it: measured
-    // nmeaBad +38 in 11 s of backfill against +1 without. Drain between
-    // lines, and give the loop back once the ring is half full.
-    readGpsSerial();
-    if (Serial2.available() > SERIAL_BUFFER_SIZE / 2) return;
+    // The GPS comes first: give the loop back while sentences are waiting to
+    // be parsed. (They are collected by sysTickHook(), so this is about their
+    // age, not about losing them.)
+    if (gpsRxCount() > GPS_RX_BYTES / 4) return;
     // A busy card would make the next block read wait out its programming
     // time (see "Log queue"); try again on a later pass instead. Checked
     // whenever the line MIGHT run past the buffer, not only when it is empty:
@@ -2162,6 +2278,7 @@ static void fillPumpCard() {
 static void fillPump() {
   if (!fillActive || tlmPaused || radioQuiet()) return;
   if (fillFromRam) fillPumpRam();
+  else if (fillStage) fillOpenStep();
   else if (fillFile) fillPumpCard();
 }
 #endif
@@ -2178,6 +2295,7 @@ static void fillService() {
   if (fillTokens > 2 * perTick) fillTokens = 2 * perTick;
   return;
 #endif
+  if (fillActive && fillStage) { fillOpenStep(); return; }
   if (!fillActive || !fillFile) return;
   static uint8_t tick = 0;
   if (++tick < FILL_TICK_DIVISOR) return;
@@ -7899,6 +8017,10 @@ void setup() {
   // Drives updateHud() at 10Hz. This stayed commented out while the HUD code
   // was disabled; without it execute_hud is never set, so the display
   // initialises fine and then simply never gets written to.
+  gpsRxTail = gpsRxHead;      // what piled up during setup is stale and cut short
+  gpsRxDropped = 0;
+  gpsLastOkMs = millis();     // silence counts from here
+
   Timer4.attachInterrupt(freqFlag_hud);
   Timer4.start(HUD_LOOP_PERIOD); // microseconds
 
@@ -8012,6 +8134,36 @@ static void stallNote(const char* name, uint32_t us) {
   stallNote(name, micros() - _t0); } while (0)
 
 
+// Says so when the GPS receiver goes silent, on USB and to the pit, and again
+// every 5 s so a ground station that connects later also hears it. The last
+// fix is withdrawn at the same time: it used to stay up as if it were current.
+static void gpsLinkCheck() {
+  static uint32_t toldMs = 0;
+  // loop() itself was held up (a file rename takes seconds): nothing was read
+  // in that time, so it says nothing about the receiver. Start counting again.
+  static uint32_t lastCheckMs = 0;
+  const uint32_t nowMs = millis();
+  if (nowMs - lastCheckMs > 500 && !gpsSilent) gpsLastOkMs = nowMs;
+  lastCheckMs = nowMs;
+  const bool silent = millis() - gpsLastOkMs > GPS_SILENT_MS;
+  const bool changed = silent != gpsSilent;
+  gpsSilent = silent;
+  if (silent) { gpsFixQual = 0; gpsNumSats = 0; }
+  if (changed) {
+    Serial.println(silent ? F("GPS: NO DATA from the receiver - check its power and wiring")
+                          : F("GPS: receiver is sending again"));
+  }
+  if (!changed && !(silent && millis() - toldMs >= 5000)) return;
+  if (tlmPaused || radioQuiet()) return;
+  toldMs = millis();
+  if (silent) {
+    Serial1.print(F("!GPS,0,"));
+    Serial1.println((millis() - gpsLastOkMs) / 1000);
+  } else {
+    Serial1.println(F("!GPS,1"));
+  }
+}
+
 /* ----= Main Loop =--- */
 void loop() {
 
@@ -8020,6 +8172,7 @@ void loop() {
 
   // Queued log lines onto the card, while it is idle
   STALL_T("sdPump", logPump(false));
+  STALL_T("sdSync", logSync());
 
 #if TLM_BINARY
   // Backfill frames as the UART has room (see fillTxOk).
@@ -8084,6 +8237,7 @@ void loop() {
     const bool gpsOk = gpsChecksumValid(gpsMsg);
     if (!gpsOk) gpsBadChecksums++;
     if (gpsOk) {
+    gpsLastOkMs = millis();
 
     // Split the sentence on commas (dropping the trailing "*checksum") into
     // an index-addressable field list, since $GPGGA/$GPRMC have a fixed field order.
@@ -8510,13 +8664,6 @@ void loop() {
       // it. logPos is where the line will land in the file, queued or not.
       if ((tlmSeq % FILL_INDEX_STRIDE) == 0) fillIndexAdd(tlmSeq, logPos);
       logQueueLine(msg);
-      // The periodic sync, but never into a busy card: it is several card
-      // commands, and each would wait out the busy time. A late sync just
-      // runs on a later tick.
-      if (millis() - sdLastFlushMillis >= SD_FLUSH_PERIOD_MS && !SD.cardBusy()) {
-        STALL_T("sdFlush", logFile.flush());
-        sdLastFlushMillis = millis();
-      }
     }
 
     // blink LED to indicate activity
@@ -8528,6 +8675,8 @@ void loop() {
   // whether IMU channels populate, so it can be inspected without needing to
   // catch a boot log.
   static uint32_t lastHeartbeat = 0;
+  gpsLinkCheck();
+
   if (millis() - lastHeartbeat >= 2000) {
     lastHeartbeat = millis();
     Serial.print(F("[hb] up="));
@@ -8591,6 +8740,10 @@ void loop() {
     Serial.print(gpsNumSats);
     Serial.print(F(" nmeaBad="));
     Serial.print(gpsBadChecksums);
+    Serial.print(F(" gpsAgeMs="));
+    Serial.print(millis() - gpsLastOkMs);
+    Serial.print(F(" gpsDrop="));
+    Serial.print(gpsRxDropped);
     Serial.print(F(" seq="));
     Serial.print(tlmSeq);
     // Fusion state on the heartbeat, for the same reason imuReady and sdReady

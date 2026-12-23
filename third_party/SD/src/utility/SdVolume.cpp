@@ -127,6 +127,23 @@ uint8_t SdVolume::cacheFlush(uint8_t blocking) {
   return true;
 }
 //------------------------------------------------------------------------------
+// tsl_daq patch: at most one block write towards a clean cache. The FAT mirror
+// goes first and the cache stays dirty until the main copy is written, so any
+// cacheFlush() or fatPut() between two steps still leaves both copies right.
+uint8_t SdVolume::cacheFlushStep(void) {
+  if (!cacheDirty_) {
+    return true;
+  }
+  if (cacheMirrorBlock_) {
+    return cacheMirrorBlockFlush(1);
+  }
+  if (!sdCard_->writeBlock(cacheBlockNumber_, cacheBuffer_.data, 1)) {
+    return false;
+  }
+  cacheDirty_ = 0;
+  return true;
+}
+//------------------------------------------------------------------------------
 uint8_t SdVolume::cacheMirrorBlockFlush(uint8_t blocking) {
   if (cacheMirrorBlock_) {
     if (!sdCard_->writeBlock(cacheMirrorBlock_, cacheBuffer_.data, blocking)) {

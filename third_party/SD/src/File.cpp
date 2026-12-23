@@ -123,6 +123,15 @@ void File::flush() {
   }
 }
 
+// tsl_daq patch: see SdFile::syncStep() and SdFile::reserveFirst().
+int8_t File::syncStep() {
+  return _file ? _file->syncStep() : -1;
+}
+
+bool File::reserveFirst() {
+  return _file && _file->reserveFirst();
+}
+
 bool File::seek(uint32_t pos) {
   if (! _file) {
     return false;

@@ -43,6 +43,8 @@ namespace SDLib {
       virtual int peek();
       virtual int available();
       virtual void flush();
+      int8_t syncStep();      // tsl_daq patch: flush() one card write at a time
+      bool reserveFirst();    // tsl_daq patch: allocate an empty file's first cluster
       int read(void *buf, uint16_t nbyte);
       bool seek(uint32_t pos);
       uint32_t position();

@@ -24,7 +24,7 @@ framing. Two kinds of traffic share it:
 | | form | carries |
 |---|---|---|
 | **Binary frames** | `A5 5A`, length, body, CRC | every telemetry sample |
-| **ASCII lines** | 7-bit text ending in `\n` | the schema, replies to commands (`!ACK`, `!RATE`, `!FILLEND`, `!ERR` ...), status |
+| **ASCII lines** | 7-bit text ending in `\n` | the schema, replies to commands (`!ACK`, `!RATE`, `!FILLEND`, `!ERR` ...), status. `!GPS,0,<s>`: the GPS receiver has been silent for that many seconds, repeated every 5 s; `!GPS,1`: it is sending again |
 
 They can interleave at any byte boundary between frames. They separate cleanly
 because the sync bytes `0xA5 0x5A` both have the high bit set, which 7-bit

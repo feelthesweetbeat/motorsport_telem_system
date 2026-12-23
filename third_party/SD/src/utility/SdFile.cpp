@@ -1166,6 +1166,39 @@ uint8_t SdFile::sync(uint8_t blocking) {
   return SdVolume::cacheFlush(blocking);
 }
 //------------------------------------------------------------------------------
+// tsl_daq patch: sync() one card write at a time, so the caller can wait for
+// the card to go idle between writes instead of inside them. Call it only
+// while the card is not busy. 1 = call again, 0 = synced, -1 = error.
+int8_t SdFile::syncStep(void) {
+  if (!isOpen()) {
+    return -1;
+  }
+  if (SdVolume::cacheDirty_) {
+    if (!SdVolume::cacheFlushStep()) {
+      return -1;
+    }
+    return (SdVolume::cacheDirty_ || (flags_ & F_FILE_DIR_DIRTY)) ? 1 : 0;
+  }
+  // The cache is clean: this is one read and one write of the directory block.
+  return sync() ? 0 : -1;
+}
+//------------------------------------------------------------------------------
+// tsl_daq patch: give an empty file its first cluster now. Finding it means
+// searching the FAT past everything on the card (seconds on a full one),
+// which would otherwise happen inside the first write.
+uint8_t SdFile::reserveFirst(void) {
+  if (!isFile() || !(flags_ & O_WRITE)) {
+    return false;
+  }
+  if (firstCluster_ == 0) {
+    if (!addCluster()) {
+      return false;
+    }
+    curCluster_ = 0;   // as after open: write() starts from firstCluster_
+  }
+  return sync();
+}
+//------------------------------------------------------------------------------
 /**
    Set a file's timestamps in its directory entry.
 

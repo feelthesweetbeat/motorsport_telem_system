@@ -310,6 +310,8 @@ class SdFile : public Print {
     uint8_t timestamp(uint8_t flag, uint16_t year, uint8_t month, uint8_t day,
                       uint8_t hour, uint8_t minute, uint8_t second);
     uint8_t sync(uint8_t blocking = 1);
+    int8_t syncStep(void);            // tsl_daq patch
+    uint8_t reserveFirst(void);       // tsl_daq patch
     /** Type of this SdFile.  You should use isFile() or isDir() instead of type()
        if possible.
 
@@ -606,6 +608,7 @@ class SdVolume {
     }
     static uint8_t cacheFlush(uint8_t blocking = 1);
     static uint8_t cacheMirrorBlockFlush(uint8_t blocking);
+    static uint8_t cacheFlushStep(void);   // tsl_daq patch
     static uint8_t cacheRawBlock(uint32_t blockNumber, uint8_t action);
     static void cacheSetDirty(void) {
       cacheDirty_ |= CACHE_FOR_WRITE;

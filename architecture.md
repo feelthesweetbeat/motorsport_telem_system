@@ -11,7 +11,7 @@ Every performance figure here is **measured on this hardware**, not a datasheet
 value, unless marked otherwise. Where a datasheet and a measurement disagree,
 the measurement is recorded and the datasheet value is noted as wrong.
 
-Last updated 2026-12-21.
+Last updated 2026-12-22.
 
 ---
 
@@ -64,8 +64,8 @@ Both radio ends use an **L-com RE905U-TM, 5 dBi omni, vertical** — car roof
 | `HUD_LOOP_PERIOD` | 100 000 µs | **10 Hz** | driver OLED (Timer4) |
 | keyframe | 1 000 ms | **1 Hz** | every radio channel, so a late-joining ground station learns slow channels |
 | backfill, last ~20 s | — | **~78 frames/s** | from a 16 kB RAM ring of replay frames; bound by the 7 000 B/s budget; works with logging off |
-| backfill, older | — | **~92 frames/s** | SD log replayed as binary frames at the radio stride (54 before the non-blocking fill pump, 33 before the log queue); the last ~54 min only, a moving index window; the GUI asks for the newest gap first |
-| SD flush | 1 000 ms | 1 Hz | force-sync the write buffer, when the card is idle (log queue, below) |
+| backfill, older | — | **~55 frames/s** with the GPS live | SD log replayed as binary frames at the radio stride (54 before the non-blocking fill pump, 33 before the log queue); the last ~54 min only, a moving index window; the GUI asks for the newest gap first |
+| SD sync | 10 000 ms | 0.1 Hz | one card write per loop pass, only into an idle card (log queue, below) |
 
 ### On the pit PC
 
@@ -339,8 +339,8 @@ Fix, in two parts:
   next command, and `SD.cardBusy()` reports it.
 - **8 kB RAM log queue**: each line is queued (never blocks; a full queue drops
   the line and counts it in `logDrop`). `loop()` writes whole 512-byte blocks,
-  only while the card is idle, within 2 ms. The 1 s sync and SD backfill reads
-  also wait for an idle card. The queue is drained before close, download and
+  only while the card is idle, within 2 ms. The periodic sync and SD backfill
+  reads also wait for an idle card. The queue is drained before close, download and
   backfill.
 
 | 300 s on the bench | before | after |
@@ -352,6 +352,26 @@ Fix, in two parts:
 | frames, CRC failures | | 2 992, 0 |
 
 Lowest free RAM (`ramFree`) is now **~6.6 kB** (14.4 kB before the queue).
+
+Two stalls were left, and were fixed on 2026-12-22:
+
+- **The sync, 194-267 ms, three times in about 6 h of soaks.** `flush()` is up
+  to four card commands. The card was checked for idle before the first only, so
+  housekeeping that started after it was waited out in the loop (from reading
+  the code; not caught in the act). `logSync()` now makes one card write per
+  pass, each only into an idle card, and runs every **10 s** instead of every
+  second. A power cut therefore loses up to the last 10 s of a log; STOP and
+  closing the log still save everything.
+- **The first log write after boot, 1.7-1.9 s.** The library searched the FAT
+  for free space past everything on the card. The file's first cluster is now
+  reserved in `setup()`: with the same 63 logs on the card the stall was gone,
+  and opening the log took 2.2 s of startup instead. With the logs deleted it
+  took 0.1 s.
+
+Soak after both fixes (bench, 2026-12-22): recorded for 2 h 37 min, with no SD
+stall, no dropped line and `nmeaBad` 0; it was planned for 6 h and cut short.
+At the old rate of about one stall in 2 h that is encouraging, not proof. The
+74 MB log was sampled in 25 places: 788 lines, none damaged.
 
 Read back through the queue (2026-12-20): 6 381 lines (160 s) replayed at
 stride 1, every line CRC-checked on the car, none missing; a 70 s log
@@ -390,12 +410,44 @@ arm's length, 10 Hz, 600 frames = 60 s of driving from the card, 100 from RAM):
 | 10 000 | 455/600 | — | +0 | 4 |
 | 11 000 | 267/300 | 90 | +0 | 0 |
 
+**The `nmeaBad` column is void** (found 2026-12-22): the GPS was sending no
+sentences during these runs, so none could be lost, and the car had less work
+to do. The same goes for every `nmeaBad` 0 in the 2026-12-21 and 2026-12-22
+soaks. Repeated with a fix (9-10 satellites, 9 min, 2026-12-22):
+
+| `FILLBPS` | card (600/600 each) | RAM (100/100 each) | live frames lost |
+|---|---|---|---|
+| 5 000 | 56 frames/s | 52 | 0 |
+| **7 000 (default)**, twice | **55, 56** | 67, 66 | 0 |
+| 8 000 | 55 | 75 | 0 |
+| 9 000 | 57 | 81 | 0 |
+
+- **From the card, about 55 frames/s is the real figure, not 91-92**, whatever
+  the budget: with the GPS live something other than the budget is the limit
+  (not traced). 7 000 still helps the RAM replay.
+- **Backfill costs no extra GPS sentences.** `nmeaBad` rose 0.47/s before the
+  fills, about 0.2/s during them and 0.2/s after.
+- That background loss is fixed (2026-12-22). The core's serial rings hold
+  128 bytes, 11 ms at 115200, and the ~560-character heartbeat held the loop
+  for about 40 ms every 2 s. `sysTickHook()` (1 ms interrupt) now moves GPS
+  bytes into a 1 kB ring and sends USB text from another. Same test, 5 min:
+  `nmeaBad` +0 after boot (+102 in the same 5 min before), including five
+  rounds of backfill; the card gave 49-53 frames/s. A loop held for much longer
+  than 0.3 s still loses sentences (`gpsDrop` counts the bytes).
+- Starting a fill from the card held the loop for 314 ms once: it drained the
+  queue and synced the log in one blocking go. `fillOpenStep()` now waits for
+  both in small steps. Fill starts that stalled: 1 of 43 before (138 ms), 0 of
+  123 after; no frame missing, including fills up to the newest line. A start
+  takes about 150 ms to answer instead of 110.
+- SD and IMU in the same 9 min: no SD stall, `logDrop` 0, `imuErr` 0,
+  `imuRetry` 1.
+
 **The radio link, not the UART, is the ceiling: between 8 000 and 9 000 B/s**
 of replay plus ~500 B/s live, well under the 11.5 kB/s of 115200 baud. Past it
 the car still sends every frame and the LPX, with no flow control, drops them,
 live frames included. The default is 7 000 for margin, because MAC retries on
 a weak link at the track will lower that ceiling; this is a bench figure only.
-At 92 frames/s a second of link recovers 9.2 s of driving. Reading the 3 of 4
+At 55 frames/s a second of link recovers 5.5 s of driving. Reading the 3 of 4
 lines the stride skips costs ~2.4 ms per frame sent, about 22% of the time at
 this rate, so it is not the limit yet.
 
@@ -435,7 +487,7 @@ fix and no vibration; it has not been driven.
 
 The only `loop()` stall after boot in those 2 h was one 247 ms `sdFlush`, and
 the first software hour had one of 194 ms: the SD side is not entirely free of
-stalls. Not investigated.
+stalls. Both fixed on 2026-12-22 ("SD write stalls").
 
 The cost is CPU: the IMU step takes about 4.0 ms (4.3 worst) of each 10 ms tick,
 against 2.9 ms through `Wire`. Both wait for the transfer to finish.
@@ -448,6 +500,16 @@ previous sample to the filter as if it were new. Heartbeat fields: `imuRecov`
 `imuErr` (accel/gyro reads that failed even after the retry), `imuRetry`
 (refusals the retry recovered), `imuGlitch` (failure runs that cleared alone),
 `imuJump` (impossible gyro steps).
+
+### HUD freeze at boot (open, 2026-12-22)
+
+Twice the HUD's bus (`Wire1`) stopped responding 3-4 s after a reset and every
+write timed out, freezing `loop()` for 39 s once and about 26 s the other time.
+Reboot test: 1 of 80 boots froze on the 2026-12-22 firmware, 0 of 60 on
+`d0c9e0a`. That does not tell the versions apart. Cause unknown; the cable has
+not been ruled out. `Wire` gives up on a timed-out write without releasing the
+bus, and the HUD library ignores the error, so the loop waits about 0.1 s per
+write. Not fixed.
 
 ### SD download (block protocol, not a stream)
 

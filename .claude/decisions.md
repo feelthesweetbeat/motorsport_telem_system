@@ -10,6 +10,15 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## The log is synced to the card every 10 s, one write at a time
+
+**2026-12-22 · Status: implemented, flashed, bench-tested (2.6 h, no SD stall)**
+
+The project owner chose 10 s over 1 s. Each sync is several card writes, and
+one landing in the card's housekeeping froze the loop for about 0.25 s. The
+sync now does one write per loop pass, only into an idle card. Cost: a power
+cut loses up to the last 10 s of a log instead of the last second.
+
 ## MPU-9150 run-time reads are bit-banged; Wire kept for configuration and HUD
 
 **2026-12-21 · Status: implemented, flashed, bench-tested; not yet driven**
@@ -41,6 +50,10 @@ pass. Card backfill at 10 Hz: 92 frames/s at 7 000, 104 at 8 000, no GPS or
 live loss. At 9 000 and above the LPX link drops frames, live ones included,
 so the default is 7 000 for margin against retries at the track. Supersedes
 the 5 000 default in the RAM-ring entry below.
+
+**Correction, 2026-12-22:** the GPS was silent during those tests. Repeated with
+a fix, the card gives about 55 frames/s at any budget from 5 000 to 9 000, with
+no added GPS loss and no live loss. 7 000 stays: it still speeds up RAM replay.
 
 ## Backfill covers the newest 54 minutes, newest gap first
 
