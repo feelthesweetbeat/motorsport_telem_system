@@ -37,7 +37,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, "Z:/Programming/Arduino/tsl_daq_claude/gui")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from telemetry_gui import parse_line
 
 G0 = 9.80665
