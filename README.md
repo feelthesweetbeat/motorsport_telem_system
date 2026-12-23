@@ -31,9 +31,9 @@ carries telemetry at 115200. Full pin map in
   of the old CSV line in the same bandwidth.
 - **Reliable delivery**: the ground station requests missed frames with
   `FILL a b`; the car serves them from its SD log without starving live data.
-- **Phone mirror**: the same frames, byte for byte, are copied to `Serial3`
-  (D14/D15) for an ESP32 Bluetooth bridge. `SCHEMA` on that port returns the
-  channel table.
+- **Phone display**: `Serial3` (D14/D15) feeds an ESP32 Bluetooth relay with its
+  own 10 Hz stream, including everything the HUD shows. The app is in
+  [android/](android/README.md).
 - **Lap timing on the car**: start/finish crossing with hysteresis, sector
   times, predicted lap, delta to best, `BEST.DAT` tagged by venue name.
 - **A venue per file, and nothing else**: `*.TRK` in `/TRACKS` is the only venue

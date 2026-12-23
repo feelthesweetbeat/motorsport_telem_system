@@ -98,12 +98,12 @@ volatile bool execute_hud = false;          // indicates due Timer says its time
 #define TX_LED_PIN           39
 #define TLM_BAUD         115200
 
-// Mirror the binary telemetry stream onto Serial3 (D14 = TX3, D15 = RX3) byte
-// for byte, for the ESP32 that bridges it to Bluetooth SPP on a phone. Same
-// framing, same CRC, same cadence the XBee gets: a second listener on the same
-// protocol, not a second protocol. Set to 0 to compile it out entirely.
+// Send binary telemetry on Serial3 too (D14 = TX3, D15 = RX3), for the ESP32
+// that bridges it to Bluetooth SPP on a phone. Same framing, CRC and schema as
+// the XBee gets, but its own stream: PHONE_MASK's channels, always 10 Hz, and
+// not stopped by a download or QUIET. Set to 0 to compile it out entirely.
 //
-// Deliberately NOT mirrored:
+// Deliberately NOT sent there:
 //   - the gap-backfill replay (fillPump() emits '#' ASCII CSV, which exists to
 //     repair RF loss - a Bluetooth link does not drop frames, and replaying old
 //     sequences at a live decoder only confuses it)
@@ -1564,6 +1564,12 @@ static const BinChannel BIN_CHANNELS[] = {
   {"fusedRollRate",  CT_I16,    50.0f, "deg/s"},  // 44  about +X
   {"fusedPitchRate", CT_I16,    50.0f, "deg/s"},  // 45  about +Y, nose-down +
   {"fusedYawRate",   CT_I16,    50.0f, "deg/s"},  // 46  about +Z, left-turn +
+  // --- what the HUD shows and no channel above carries, for the phone ---
+  // Phone only (PHONE_MASK): not on the radio, in backfill or in the log.
+  {"lastLap",      CT_U32,    1000.0f, "s"},      // 47  0 = no lap yet
+  {"deltaValid",   CT_U8,        1.0f, ""},       // 48  1 = deltaBest means something
+  {"calHold",      CT_U8,        1.0f, ""},       // 49  hold still: 8..1 left, 0 = done
+  {"accelWait",    CT_U8,        1.0f, "%"},      // 50  to go before the accel is used
 };
 #define BIN_CHANNEL_COUNT (sizeof(BIN_CHANNELS)/sizeof(BIN_CHANNELS[0]))
 
@@ -1587,14 +1593,27 @@ static const uint64_t RADIO_DROP =
     RADIO_BIT(13) | RADIO_BIT(14) | RADIO_BIT(15) |       // mag
     RADIO_BIT(16) | RADIO_BIT(17) |                       // encoder, analogIn
     RADIO_BIT(23) | RADIO_BIT(24) | RADIO_BIT(25) | RADIO_BIT(26) |
-    RADIO_BIT(27) | RADIO_BIT(28) | RADIO_BIT(29) | RADIO_BIT(30);
+    RADIO_BIT(27) | RADIO_BIT(28) | RADIO_BIT(29) | RADIO_BIT(30) |
+    RADIO_BIT(47) | RADIO_BIT(48) | RADIO_BIT(49) | RADIO_BIT(50);  // phone only
 static const uint64_t RADIO_MASK =
     ((BIN_CHANNEL_COUNT >= 64) ? ~0ULL : (RADIO_BIT(BIN_CHANNEL_COUNT) - 1))
     & ~RADIO_DROP;
+// The phone replaces the HUD, so it also gets what only the HUD showed.
+static const uint64_t PHONE_MASK = RADIO_MASK |
+    RADIO_BIT(47) | RADIO_BIT(48) | RADIO_BIT(49) | RADIO_BIT(50);
+#define PHONE_STRIDE 4                 // 10 Hz, whatever RATE the radio is on
 
-static uint32_t binPrev[BIN_CHANNEL_COUNT];   // last transmitted raw value
-static bool     binPrevValid = false;
-static uint32_t binKeyframeMs = 0;
+// One listener's live stream: its channels, and what it was last sent.
+struct BinLink {
+  uint64_t mask;
+  uint32_t prev[BIN_CHANNEL_COUNT];    // last transmitted raw value
+  bool     prevValid;                  // false = send a keyframe next
+  uint32_t keyframeMs;
+};
+static BinLink radioLink = {RADIO_MASK, {0}, false, 0};
+#if TLM_MIRROR3
+static BinLink phoneLink = {PHONE_MASK, {0}, false, 0};
+#endif
 
 static uint8_t binWidth(uint8_t type) {
   switch (type) {
@@ -1607,7 +1626,7 @@ static uint8_t binWidth(uint8_t type) {
 
 // "SCHEMA" -> one line per channel, so the ground station can decode frames
 // without being compiled against this table.
-static void binSendSchemaTo(Print& p) {
+static void binSendSchemaTo(Print& p, uint64_t mask) {
   p.print(F("!SCHEMA,"));
   p.println(BIN_CHANNEL_COUNT);
   for (uint8_t i = 0; i < BIN_CHANNEL_COUNT; i++) {
@@ -1622,12 +1641,12 @@ static void binSendSchemaTo(Print& p) {
     p.print(',');
     p.println(BIN_CHANNELS[i].unit);
   }
-  // Channels actually sent on the radio, as 16 hex digits (bit i = id i).
+  // Channels actually sent on this link, as 16 hex digits (bit i = id i).
   // Inside the schema block so it arrives with the table it describes; a
   // ground station that does not know the line ignores it.
   char hex[17];
-  snprintf(hex, sizeof(hex), "%08lX%08lX", (unsigned long)(RADIO_MASK >> 32),
-           (unsigned long)(RADIO_MASK & 0xFFFFFFFFULL));
+  snprintf(hex, sizeof(hex), "%08lX%08lX", (unsigned long)(mask >> 32),
+           (unsigned long)(mask & 0xFFFFFFFFULL));
   p.print(F("!RADIOMASK,"));
   p.println(hex);
   p.println(F("!ENDSCHEMA"));
@@ -1678,41 +1697,33 @@ static uint16_t binEncode(uint8_t* buf, const uint32_t* raw, uint64_t bitmap,
   return n;
 }
 
-static void binSendFrame(const uint32_t* raw, uint32_t seq, uint32_t uptimeMs,
-                         uint8_t flags) {
+static void binSendFrame(Print& p, BinLink& link, uint8_t stride,
+                         const uint32_t* raw, uint32_t seq, uint32_t uptimeMs) {
   static uint8_t buf[256];
 
-  bool keyframe = (!binPrevValid) || (millis() - binKeyframeMs >= 1000);
+  uint8_t flags = (uint8_t)((stride - 1) << BIN_FLAG_STRIDE_SHIFT);
+  bool keyframe = (!link.prevValid) || (millis() - link.keyframeMs >= 1000);
   if (keyframe) {
-    binKeyframeMs = millis();
+    link.keyframeMs = millis();
     flags |= BIN_FLAG_KEY;
   }
-  flags |= (uint8_t)((radioStride - 1) << BIN_FLAG_STRIDE_SHIFT);
 
   // 64-bit bitmap. 32 was already 31/32 full before lap timing added five more
   // channels, and the car-health list is still to be wired - running out would
-  // mean a protocol change at the worst possible moment. Only radio channels:
-  // a "keyframe" is every channel the radio carries, not every one logged.
+  // mean a protocol change at the worst possible moment. Only this link's:
+  // a "keyframe" is every channel the link carries, not every one logged.
   uint64_t bitmap = 0;
   for (uint8_t i = 0; i < BIN_CHANNEL_COUNT && i < 64; i++) {
-    if (keyframe || raw[i] != binPrev[i]) bitmap |= (1ULL << i);
+    if (keyframe || raw[i] != link.prev[i]) bitmap |= (1ULL << i);
   }
-  bitmap &= RADIO_MASK;
+  bitmap &= link.mask;
   for (uint8_t i = 0; i < BIN_CHANNEL_COUNT && i < 64; i++) {
-    if (bitmap & (1ULL << i)) binPrev[i] = raw[i];
+    if (bitmap & (1ULL << i)) link.prev[i] = raw[i];
   }
-  binPrevValid = true;
+  link.prevValid = true;
 
   uint16_t n = binEncode(buf, raw, bitmap, seq, uptimeMs, flags);
-  uint16_t c = crc16(buf, n);
-  binWriteWire(Serial1, buf, n, c);
-#if TLM_MIRROR3
-  // Byte-identical second copy. Separate USART with its own 128 B ring drained
-  // by its own interrupt, so the two ports overlap rather than add - except for
-  // a frame larger than the ring. Only the 1 Hz keyframe is (~134 B on the
-  // wire), where this costs roughly 0.5 ms of extra spin.
-  binWriteWire(Serial3, buf, n, c);
-#endif
+  binWriteWire(p, buf, n, crc16(buf, n));
 }
 
 /* ----= Recent radio frames in RAM =--- */
@@ -6902,6 +6913,75 @@ static int8_t hudDeltaIndex(float delta) {
   return (delta < 0.0f) ? (int8_t)band : (int8_t)(8 - band);
 }
 
+/* ---- the conditions behind the glass, shared with the phone channels ---- */
+
+// Has the car driven off instead of holding still for the calibration?
+//
+// The test is INTEGRATED DISTANCE, not instantaneous speed. A speed
+// threshold fires on a single spliced-NMEA sample - these logs have carried
+// 3.4 million mph - and abandoning the calibration on one bad sample is
+// precisely the mistake the no-motion gate itself had to be rebuilt to
+// avoid. Measured: a 5 mph speed test aborted on a stationary bench.
+// lapDistM comes from a slew-limited, speed-gated integral, so reaching
+// 20 m takes real travel: two seconds at 20 mph, and unreachable parked.
+static bool calDroveOff() { return lapDistM > 20.0f; }
+
+// Eighths of the still window left, 8 = not started or just restarted.
+//
+// Counts what the DRIVER experiences, which is the elapsed five seconds - not
+// the sample count, which closes earlier on a faster IMU. Whichever of the two
+// is further from done wins, so it never reads "nearly there" while the other
+// condition is still short.
+static uint8_t calEighthsLeft() {
+  if (fuseStillCount == 0) return 8;
+  const uint32_t ms = millis() - fuseStillStartMs;
+  const uint32_t msLeft = (ms >= FUSE_STILL_MS) ? 0 : (FUSE_STILL_MS - ms);
+  const uint16_t nLeft = (fuseStillCount >= FUSE_STILL_SAMPLES)
+                         ? 0
+                         : (uint16_t)(FUSE_STILL_SAMPLES - fuseStillCount);
+  const uint8_t byTime = (uint8_t)((msLeft * 8 + FUSE_STILL_MS - 1)
+                                   / FUSE_STILL_MS);
+  const uint8_t byCount = (uint8_t)((nLeft * 8 + FUSE_STILL_SAMPLES - 1)
+                                    / FUSE_STILL_SAMPLES);
+  return (byTime > byCount) ? byTime : byCount;
+}
+
+// calHold: the same phase and the same ways out as the HUD's, but without
+// needing a HUD to be plugged in. Never 0 while the driver should hold still.
+static uint8_t phoneCalHold() {
+  static bool over = false;               // once over, over until a reboot
+  static uint32_t startMs = millis();     // the first telemetry tick
+  if (!over && (fuseBiasDone || calDroveOff()
+                || millis() - startMs > HUD_CAL_MAX_MS)) over = true;
+  if (over) return 0;
+  const uint8_t left = calEighthsLeft();
+  return left ? left : 1;
+}
+
+// Percent still to collect before the accelerometer is used, 0 = in use.
+static uint8_t accelWaitPct() {
+  if (fuseTriadReady || fuseTriadLock) return 0;
+  uint32_t done = fuseTriadN;
+  if (done > (uint32_t)TRIAD_MIN_N) done = (uint32_t)TRIAD_MIN_N;
+  int togo = (int)(100UL - (done * 100UL) / (uint32_t)TRIAD_MIN_N);
+  if (togo < 1) togo = 1;      // 0 would read as done; readiness also needs
+  if (togo > 100) togo = 100;  // the gain, which this cannot show
+  return (uint8_t)togo;
+}
+
+// Is there a delta to best worth showing?
+//
+// lapStartMs != 0 means a lap is actually RUNNING - the car has crossed the
+// line, or the track was forced from the pit wall. Without that test a car
+// sitting on the grid with a loaded reference shows a large and steadily
+// growing "behind" figure, because lapElapsedS counts from power-on and the
+// delta is measured against the reference at zero distance. True in a
+// literal sense and useless to a driver who has not started yet.
+static bool deltaIsLive() {
+  return refValid && bestLapMs != 0 && refBestCount != 0
+         && trackId != TRACK_NONE && lapStartMs != 0 && bestHere();
+}
+
 static void updateHud() {
   if (!hudReady) return;
 
@@ -6914,40 +6994,13 @@ static void updateHud() {
     // speedometer and the flags at exactly the wrong moment. The driver has
     // decided not to wait; honour that and show them their data. The bias then
     // stays at the loaded prior, the same fallback as a timeout.
-    //
-    // The test is INTEGRATED DISTANCE, not instantaneous speed. A speed
-    // threshold fires on a single spliced-NMEA sample - these logs have carried
-    // 3.4 million mph - and abandoning the calibration on one bad sample is
-    // precisely the mistake the no-motion gate itself had to be rebuilt to
-    // avoid. Measured: a 5 mph speed test aborted on a stationary bench.
-    // lapDistM comes from a slew-limited, speed-gated integral, so reaching
-    // 20 m takes real travel: two seconds at 20 mph, and unreachable parked.
-    const bool droveOff = lapDistM > 20.0f;
+    const bool droveOff = calDroveOff();
     const bool gaveUp = droveOff || held > HUD_CAL_MAX_MS;
     if (!done && !gaveUp) {
-      // Drain the ring over what the DRIVER experiences, which is the elapsed
-      // five seconds - not the sample count, which closes earlier on a faster
-      // IMU. Whichever of the two is further from done wins, so the ring never
-      // reads "nearly there" while the other condition is still short.
-      //
       // Nothing else writes to the glass while this is up: a speed or lap
       // readout appearing under a fully lit display would just look like a
       // fault.
-      uint8_t lit = 0;
-      if (fuseStillCount == 0) {
-        lit = 8;                      // window not started, or just reset
-      } else {
-        const uint32_t ms = millis() - fuseStillStartMs;
-        const uint32_t msLeft = (ms >= FUSE_STILL_MS) ? 0 : (FUSE_STILL_MS - ms);
-        const uint16_t nLeft = (fuseStillCount >= FUSE_STILL_SAMPLES)
-                               ? 0
-                               : (uint16_t)(FUSE_STILL_SAMPLES - fuseStillCount);
-        const uint8_t byTime = (uint8_t)((msLeft * 8 + FUSE_STILL_MS - 1)
-                                         / FUSE_STILL_MS);
-        const uint8_t byCount = (uint8_t)((nLeft * 8 + FUSE_STILL_SAMPLES - 1)
-                                          / FUSE_STILL_SAMPLES);
-        lit = (byTime > byCount) ? byTime : byCount;
-      }
+      const uint8_t lit = calEighthsLeft();
       if (lit != hudCalRingShown) {
         hudRing(lit);
         hudCalRingShown = lit;
@@ -7082,7 +7135,8 @@ static void updateHud() {
   //
   // k, m and h lit together: the field's only three letters, otherwise dark
   // for ever, which is what makes them free to mean "on Doppler".
-  const bool hudAccelFused = fuseTriadReady || fuseTriadLock;
+  const uint8_t accelTogo = accelWaitPct();
+  const bool hudAccelFused = accelTogo == 0;
 
   // THE DIGITS ARE THE LAP TIME'S, whenever there is one. Lap timing does not
   // wait for the triad - the crossing test runs on fuseFix(), which needs only
@@ -7094,11 +7148,7 @@ static void updateHud() {
   static int8_t   hudDopplerShown = -1;        // -1 = nothing written yet
   static uint32_t lapTimeShown = 0xFFFFFFFF;
   if (showCountdown) {
-    uint32_t done = fuseTriadN;
-    if (done > (uint32_t)TRIAD_MIN_N) done = (uint32_t)TRIAD_MIN_N;
-    int togo = (int)(100UL - (done * 100UL) / (uint32_t)TRIAD_MIN_N);
-    if (togo < 1) togo = 1;      // 0 would read as stuck; readiness also needs
-    if (togo > 100) togo = 100;  // the gain, which this cannot show
+    const int togo = accelTogo;
     if ((int8_t)togo != hudDopplerShown) {
       hudField3(HUD_S04, HUD_S05, HUD_S06, togo);
       myHUD.AdjustIconLevel(HUD_DP_TENS, 0);   // a percentage, not a lap time
@@ -7132,15 +7182,7 @@ static void updateHud() {
   // them: a lit segment always means the number is a delta, so the two can
   // never be confused for one another.
   static int8_t ringShown = -2;                  // -2 = nothing written yet
-  // lapStartMs != 0 means a lap is actually RUNNING - the car has crossed the
-  // line, or the track was forced from the pit wall. Without that test a car
-  // sitting on the grid with a loaded reference shows a large and steadily
-  // growing "behind" figure, because lapElapsedS counts from power-on and the
-  // delta is measured against the reference at zero distance. True in a
-  // literal sense and useless to a driver who has not started yet.
-  const bool deltaLive = refValid && bestLapMs != 0 && refBestCount != 0
-                         && trackId != TRACK_NONE && lapStartMs != 0
-                         && bestHere();
+  const bool deltaLive = deltaIsLive();
   int8_t ringWanted = -1;                        // -1 = ring dark
   int16_t headWanted = -1;                       // -1 = field blank
   if (deltaLive) {
@@ -7476,7 +7518,7 @@ void handleSketchCommand(const char* line) {
     return;
   }
   if (strncasecmp(line, "SCHEMA", 6) == 0) {
-    binSendSchemaTo(Serial1);
+    binSendSchemaTo(Serial1, RADIO_MASK);
     return;
   }
   // "FILL <from> <to> [stride]" re-sends stored frames in that sequence range,
@@ -7523,7 +7565,7 @@ void handleSketchCommand(const char* line) {
     if (hz) {
       if (hz == 40 || hz == 20 || hz == 10 || hz == 5) {
         radioStride = (uint8_t)(TLM_HZ / hz);
-        binPrevValid = false;               // next frame is a keyframe
+        radioLink.prevValid = false;               // next frame is a keyframe
       } else {
         Serial1.println(F("!ERR,RATE must be 40, 20, 10 or 5"));
       }
@@ -8072,7 +8114,7 @@ void setup() {
 // anything that mutates car state out of it unless that is explicitly wanted.
 static void handlePhoneCommand(const char* line) {
   if (strncasecmp(line, "SCHEMA", 6) == 0) {
-    binSendSchemaTo(Serial3);
+    binSendSchemaTo(Serial3, PHONE_MASK);
     return;
   }
   // Unrecognised lines are ignored in silence, as on the radio path: a freshly
@@ -8630,6 +8672,10 @@ void loop() {
       raw[44] = (uint32_t)(int16_t)lrintf(fusedRollRate * 50.0f);
       raw[45] = (uint32_t)(int16_t)lrintf(fusedPitchRate * 50.0f);
       raw[46] = (uint32_t)(int16_t)lrintf(fusedYawRate * 50.0f);
+      raw[47] = lapTimeMs;
+      raw[48] = deltaIsLive() ? 1 : 0;
+      raw[49] = phoneCalHold();
+      raw[50] = accelWaitPct();
       // Only every radioStride'th tick goes on the radio (seq stays the
       // tick's own number, so a decimated stream still maps onto the log).
       // Every radio-stride tick also goes into the RAM ring, sent or not: a
@@ -8638,8 +8684,17 @@ void loop() {
         const uint32_t nowMs = millis();
         STALL_T("ringPut", ringPut(raw, tlmSeq, nowMs));
         if (!tlmPaused && !radioQuiet())
-          STALL_T("binSend", binSendFrame(raw, tlmSeq, nowMs, 0));
+          STALL_T("binSend", binSendFrame(Serial1, radioLink, radioStride,
+                                          raw, tlmSeq, nowMs));
       }
+#if TLM_MIRROR3
+      // The driver's display: not paused by a download or a radio QUIET, and
+      // not slowed by RATE. Its own USART and TX ring (128 B, more than a
+      // frame), so it does not wait for the radio's.
+      if ((tlmSeq % PHONE_STRIDE) == 0)
+        STALL_T("phone", binSendFrame(Serial3, phoneLink, PHONE_STRIDE,
+                                      raw, tlmSeq, millis()));
+#endif
     }
 #endif
 

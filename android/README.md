@@ -4,10 +4,11 @@ A bare-bones phone display for the car's telemetry, over the ESP32 Bluetooth
 relay. [PLAN.md](PLAN.md) has the scope and phases;
 [../telemetry-framing.md](../telemetry-framing.md) is the wire format.
 
-**Status, 2026-12-22:** phase 1 (the decoder) is done and tested on a PC. The
-phase 2 app (channel table, counters, demo stream, list of paired devices)
-builds and passes lint, but **has not been run on a phone yet**. It cannot
-connect to the car: that is phase 3.
+**Status, 2026-12-22:** version 0.3 shows everything the driver HUD shows, as
+text, and connects to the car through the relay. Version 0.2 (demo only) ran on
+Android 17. On 2026-12-23 the project owner confirmed 0.3 connecting and working
+with the new firmware on the bench. Not yet done: a drive, a long run,
+and measured reconnect times.
 
 App id `org.tslmotorsport.btDash` (permanent; a new id would be a separate
 app), shown as "TSL BT Dash", Android 8 (API 26) and newer.
@@ -31,16 +32,38 @@ not in the usual place).
 |---|---|
 | `decoder/src/main/.../Decoder.kt` | the decoder; no Android imports |
 | `decoder/src/test/.../Vectors.kt` | fixed vectors, including the worked example in the framing doc |
-| `decoder/src/main/.../Demo.kt` | the synthetic car behind "Start demo" |
+| `decoder/src/main/.../DriverView.kt` | what the HUD shows, as text lines |
+| `decoder/src/main/.../Demo.kt` | the synthetic car behind the Demo button |
 | `app/` | the app: one activity, no libraries |
 | `crosscheck.py`, `Crosscheck.kt` | a random stream decoded by Python and Kotlin, every value compared bit for bit |
 
-Result on 2026-12-22: all vectors pass; 1,952 frames identical, with 143 CRC
-rejects and 975 missed frames counted the same by both.
+The cross-check reads the channel table from the sketch, so it follows the
+firmware. On 2026-12-22 every value matched.
 
 The Kotlin is stricter than the Python on purpose. It refuses a schema with a
 line missing (a lost `!CH` line shifts every value after it) and any frame that
 does not exactly fit the schema.
+
+## Using it
+
+Pair the relay (`tslMotorsport_BT_Dash`) in Android's settings, then tap
+**Devices** and pick it. The app reconnects by itself after a dropout and when
+it is reopened; **Stop** ends that. The screen stays on while it is running.
+
+| Line | Shows | On the HUD |
+|---|---|---|
+| CAL | HOLD STILL and eighths left, then "done" | all lit, ring counting down |
+| FLAG | GREEN, YELLOW, RED (flashing) | flag icon |
+| PIT | PIT NOW, the limit, TOO FAST (flashing) | phone and radar icons |
+| SPEED | GPS mph; 0 under 3 mph or without a fix | speedometer |
+| LAP | lap number | turn-distance digits |
+| LAST LAP | m:ss.t | destination digits, without the minute |
+| DELTA | seconds to best, AHEAD / BEHIND / on pace | compass ring and digits |
+| ACCEL | "GPS only" and % to go, or "in use" | k, m, h letters and digits |
+
+If nothing has arrived for 1 s every line goes blank and the status says so: a
+stale flag must never look current. "not sent by this car" means the firmware
+is older than 2026-12-22. The rules are in `DriverView.kt`.
 
 ## Toolchain
 

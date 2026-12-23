@@ -8,6 +8,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -20,26 +21,29 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import telemetry.Channel
+import telemetry.DriverView
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.log10
 
-/** One screen: status, counters, a line per channel, and the car's last text line. */
+/** One screen: what the HUD shows, then counters, every channel, and the car's last text line. */
 class MainActivity : Activity() {
     private lateinit var status: TextView
+    private lateinit var driver: TextView
     private lateinit var counters: TextView
     private lateinit var message: TextView
-    private lateinit var demoButton: Button
     private lateinit var list: ListView
     private val rows = Rows()
 
-    private var session: DemoSession? = null
+    private var session: Session? = null
+    private var deviceName = ""
     private var shown: Snapshot? = null
     private var stale = true
     private val rate = ArrayDeque<Pair<Long, Long>>()      // (time, frames so far)
@@ -47,7 +51,7 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
-            session?.let { show(it.latest) }
+            session?.let { show(it.latest) } ?: showDriver(null)
             handler.postDelayed(this, REFRESH_MS)
         }
     }
@@ -56,20 +60,25 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         val pad = dp(12)
         status = TextView(this).apply { textSize = 20f; setText(R.string.idle) }
+        driver = TextView(this).apply { textSize = 18f; typeface = Typeface.MONOSPACE; setPadding(0, dp(6), 0, dp(6)) }
         counters = TextView(this).apply { textSize = 14f; typeface = Typeface.MONOSPACE; setLines(2) }
         message = TextView(this).apply { textSize = 14f; setPadding(0, dp(6), 0, 0) }
-        demoButton = Button(this).apply { setText(R.string.demo_start); setOnClickListener { toggleDemo() } }
-        val devices = Button(this).apply { setText(R.string.devices); setOnClickListener { askThenListDevices() } }
+        fun button(text: Int, action: () -> Unit) = Button(this).apply { setText(text); setOnClickListener { action() } }
+        val buttons = listOf(
+            button(R.string.devices) { askThenListDevices() },
+            button(R.string.demo) { begin(DemoSession()) },
+            button(R.string.stop) { stopByHand() },
+        )
         list = ListView(this).apply { adapter = rows; selector = getDrawable(android.R.color.transparent)!! }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             addView(status)
+            addView(driver)
             addView(counters)
             addView(LinearLayout(context).apply {
-                addView(devices, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(demoButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                buttons.forEach { addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
             })
             addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(message)
@@ -85,29 +94,48 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    override fun onStart() { super.onStart(); handler.post(refresh) }
+    override fun onStart() {
+        super.onStart()
+        resumeLastDevice()
+        handler.post(refresh)
+    }
 
     override fun onStop() {
         super.onStop()
         handler.removeCallbacks(refresh)
-        if (session != null) toggleDemo()
+        end()
     }
 
-    private fun toggleDemo() {
-        val running = session
-        if (running != null) {
-            running.stop()
-            session = null
-            stale = true
-            status.setText(R.string.demo_stopped)
-            demoButton.setText(R.string.demo_start)
-            rows.notifyDataSetChanged()
-        } else {
-            rate.clear()
-            session = DemoSession().also { it.start() }
-            status.setText(R.string.demo_running)
-            demoButton.setText(R.string.demo_stop)
-        }
+    private fun begin(s: Session) {
+        end()
+        rate.clear()
+        shown = null
+        session = s.also { it.start() }
+        // The HUD never sleeps, so neither does this while it has a source.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun end() {
+        session?.stop()
+        session = null
+        stale = true
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        status.setText(R.string.idle)
+        rows.notifyDataSetChanged()
+    }
+
+    /** Stop pressed: also do not reconnect to the car next time the app opens. */
+    private fun stopByHand() {
+        if (session is BluetoothSession) prefs().edit().remove(LAST_DEVICE).apply()
+        end()
+    }
+
+    private fun prefs() = getPreferences(MODE_PRIVATE)
+
+    private fun showDriver(s: Snapshot?) {
+        val blinkOn = SystemClock.elapsedRealtime() / 250 % 2 == 0L        // 2 Hz, as the HUD
+        driver.text = DriverView.lines(s?.schema, s?.frame?.values ?: emptyMap(), stale, blinkOn)
+            .joinToString("\n") { (label, text) -> label.padEnd(9) + text }
     }
 
     private fun show(s: Snapshot) {
@@ -121,6 +149,14 @@ class MainActivity : Activity() {
         shown = s
         stale = age == null || age > 1.0
         val schema = s.schema?.let { "${it.channels.size} channels, ${it.radioCount} on the radio" } ?: "no channel list yet"
+        status.text = when {
+            s.link == Link.DEMO -> getString(R.string.demo_running)
+            s.link == Link.CONNECTING -> getString(R.string.connecting, deviceName)
+            s.link == Link.RETRYING -> getString(R.string.retrying, deviceName)
+            stale -> getString(R.string.no_data, deviceName)
+            else -> getString(R.string.connected, deviceName)
+        }
+        showDriver(s)
         counters.text = String.format(Locale.US, "%s\n%.1f Hz  age %s  crc %d  missed %d",
             schema, hz, age?.let { String.format(Locale.US, "%.1f s", it) } ?: "-", s.crcRejects, s.missed)
         message.text = s.lastText
@@ -130,8 +166,7 @@ class MainActivity : Activity() {
     // ---- paired devices ----
 
     private fun askThenListDevices() {
-        if (Build.VERSION.SDK_INT >= 31 &&
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= 31 && !mayConnect()) {
             requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
         } else listDevices()
     }
@@ -141,16 +176,36 @@ class MainActivity : Activity() {
         else if (results.isNotEmpty()) message.setText(R.string.no_permission)
     }
 
+    private fun mayConnect() = Build.VERSION.SDK_INT < 31 ||
+        checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    @SuppressLint("MissingPermission")          // mayConnect()
+    private fun connect(d: BluetoothDevice) {
+        deviceName = d.name ?: d.address
+        message.text = ""
+        prefs().edit().putString(LAST_DEVICE, d.address).apply()
+        begin(BluetoothSession(d))
+    }
+
+    /** Back to the car without a tap, unless it was stopped by hand. */
+    @SuppressLint("MissingPermission")          // mayConnect()
+    private fun resumeLastDevice() {
+        val last = prefs().getString(LAST_DEVICE, null) ?: return
+        if (session != null || !mayConnect()) return
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter ?: return
+        adapter.bondedDevices.firstOrNull { it.address == last }?.let { connect(it) }
+    }
+
     @SuppressLint("MissingPermission")          // askThenListDevices() has checked
     private fun listDevices() {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null) { message.setText(R.string.no_bluetooth); return }
         if (!adapter.isEnabled) { message.setText(R.string.bluetooth_off); return }
-        val names = adapter.bondedDevices.map { it.name ?: it.address }.sorted()
-        if (names.isEmpty()) { message.setText(R.string.none_paired); return }
+        val devices = adapter.bondedDevices.sortedBy { it.name ?: it.address }
+        if (devices.isEmpty()) { message.setText(R.string.none_paired); return }
         AlertDialog.Builder(this)
             .setTitle(R.string.paired_title)
-            .setItems(names.toTypedArray()) { _, i -> message.text = getString(R.string.link_not_built, names[i]) }
+            .setItems(devices.map { it.name ?: it.address }.toTypedArray()) { _, i -> connect(devices[i]) }
             .setNegativeButton(R.string.close, null)
             .show()
     }
@@ -192,5 +247,8 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private companion object { const val REFRESH_MS = 100L }
+    private companion object {
+        const val REFRESH_MS = 100L
+        const val LAST_DEVICE = "lastDevice"
+    }
 }

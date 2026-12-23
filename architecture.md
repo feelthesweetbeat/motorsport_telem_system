@@ -35,7 +35,7 @@ Last updated 2026-12-22.
                       │                                                             │
                       │ Serial  @115200 ──► USB programming port ──► COM10 (diag)   │
                       │ Serial1 @115200 ──► XBee LPX 900 ──RF──► pit XBee ──► COM11 │
-                      │ Serial3          ──► UNUSED (ESP32 goes here)               │
+                      │ Serial3          ──► ESP32 Bluetooth relay                  │
                       └─────────────────────────────────────────────────────────────┘
                                                                         │
                                           ┌─────────────────────────────▼───────────┐
@@ -197,7 +197,7 @@ in the lateral channel). Calibration measures them; the filter does not.
 | `Serial` (USB → COM10) | 115200 | diagnostics only |
 | `Serial1` (radio → COM11) | **115200** = `TLM_BAUD` | telemetry + commands + SD download |
 | `Serial2` (GPS) | 115200 | NMEA in |
-| `Serial3` | — | **unused**; ESP32 Bluetooth bridge goes here |
+| `Serial3` | 115200 | ESP32 Bluetooth relay to the phone: its own 10 Hz stream (`telemetry-framing.md` section 8) |
 
 ### What is actually on the wire
 
@@ -213,7 +213,7 @@ backfill messages are in `telemetry-framing.md`.
 | | bytes |
 |---|---|
 | Fixed overhead per frame | **22** (2 sync + 1 len + 1 flags + 4 seq + 4 uptime + 8 bitmap + 2 CRC) |
-| Schema | **47 channels**, 112 B of payload if all present |
+| Schema | **47 channels**, 112 B of payload if all present (51 since 2026-12-22: four more, sent to the phone only) |
 | **Keyframe** (1 Hz, all channels) | **134 B on the wire** |
 | **Typical on-change frame** | **65 B measured** |
 | Live load | **2 606 B/s = ~21 kb/s** at 40 Hz |
@@ -231,7 +231,7 @@ its gaps in the windows when the car is in sight:
   20, 10 or 5. Frames keep the tick's own `seq`, and the stride rides in the
   flags' high nibble (stride − 1), so the GUI does not read a step of 4 as
   three lost frames. The SD log is untouched: every tick, every channel.
-- **25 of the 47 channels go on the radio** (`RADIO_MASK`, announced in the
+- **25 of the channels go on the radio** (`RADIO_MASK`, announced in the
   schema as `!RADIOMASK,<hex>`). Off the radio, still logged: `gpsTime`,
   `imuSampleUtc`, `altitude`, raw accel/gyro/mag counts, `encoder`,
   `analogIn` and the car-health ids 23–30. The live tab greys them out.

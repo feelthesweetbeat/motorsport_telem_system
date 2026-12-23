@@ -26,12 +26,22 @@ class DemoStream {
         Ch("speedMph", 2, 100, "mph") { 70 + 45 * sin(it / 5) },
         Ch("heading", 2, 10, "deg") { (it * 360 / 88) % 360 },
         Ch("accelX", 1, 1, "counts", radio = false) { 0.0 },
+        Ch("fixQual", 0, 1, "") { 1.0 },
         Ch("numSats", 0, 1, "") { 9.0 },
         Ch("lapCount", 2, 1, "") { (it / 88).toInt().toDouble() },
         Ch("lapElapsed", 4, 1000, "s") { it % 88 },
         Ch("fusedAccLong", 1, 500, "m/s2") { 5 * cos(it / 5) },
         Ch("fusedAccLat", 1, 500, "m/s2") { 9 * sin(it / 3) },
         Ch("fusedYawRate", 1, 50, "deg/s") { 25 * sin(it / 3) },
+        // Everything on the driver readout, each state for a few seconds.
+        Ch("raceFlag", 0, 1, "") { "GGYR"[(it / 8).toInt() % 4].code.toDouble() },
+        Ch("pitRequested", 0, 1, "") { if (it % 40 >= 20) 1.0 else 0.0 },
+        Ch("pitSpeed", 0, 1, "mph") { if (it % 40 >= 25) 45.0 else 0.0 },
+        Ch("deltaBest", 3, 1000, "s") { 3 * sin(it / 9) },
+        Ch("lastLap", 4, 1000, "s") { if (it >= 15) 79.917 else 0.0 },
+        Ch("deltaValid", 0, 1, "") { if (it >= 15) 1.0 else 0.0 },
+        Ch("calHold", 0, 1, "") { (8 - it * 8 / 5).coerceAtLeast(0.0) },
+        Ch("accelWait", 0, 1, "%") { (100 - it * 4).coerceAtLeast(0.0) },
     )
     private val sent = arrayOfNulls<Long>(channels.size)
 

@@ -80,9 +80,11 @@ class TelemetryStream(
     private var pendingCount: Int? = null
     private var pendingMask: Long? = null
 
-    /** Call when the link (re)connects: forgets partial data, keeps schema and counters. */
+    /** Call when the link (re)connects: forgets everything but the counters. */
     fun linkReset() {
         n = 0; textLen = 0; pending = null; lastSeq = -1L
+        schema = null                       // it may not be the same car firmware
+        state.clear()
     }
 
     fun feed(data: ByteArray, len: Int = data.size) {

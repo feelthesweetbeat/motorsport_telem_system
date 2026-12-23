@@ -147,20 +147,21 @@ The receiver does not hard-code channel ids, types or scales. It asks for
 them: send `SCHEMA`, and the car replies, to the port that asked only:
 
 ```
-!SCHEMA,47
+!SCHEMA,51
 !CH,0,gpsTime,4,1000.0000,s
 !CH,1,imuSampleUtc,4,1000.0000,s
 !CH,2,latitude,3,10000000.0000,deg
 ...
-!CH,46,fusedYawRate,1,50.0000,deg/s
+...
+!CH,50,accelWait,0,1.0000,%
 !RADIOMASK,00007FFF807C006C
 !ENDSCHEMA
 ```
 
 - `!CH,<id>,<name>,<type>,<scale>,<unit>`, with the type code from the table in
   section 2. The unit may be empty.
-- `!RADIOMASK,<16 hex digits>` is the 64-bit set of channels the radio actually
-  carries (bit i = id i). Channels outside it are still logged on the SD card;
+- `!RADIOMASK,<16 hex digits>` is the 64-bit set of channels **this link**
+  carries (bit i = id i); the radio and the phone get different masks (section 8). Channels outside it are still logged on the SD card;
   the GUI greys them out. A receiver that does not know this line can ignore
   it. Without it, assume every channel is on the radio (older firmware).
 - Frames that arrive before the schema cannot be decoded and are skipped.
@@ -168,8 +169,10 @@ them: send `SCHEMA`, and the car replies, to the port that asked only:
 **Ids are positional and permanent.** New channels are appended at the end;
 nothing is ever removed or reordered. That is why channels taken off the radio
 are masked rather than deleted, and why the car-health ids 23–30 are declared
-before they are wired. Today the schema has 47 channels, and the 64-bit
-bitmap leaves room for 17 more.
+before they are wired. Today the schema has 51 channels, and the 64-bit
+bitmap leaves room for 13 more. Ids are per device: the model rocket that shares
+the GUI uses 47-50 for its own channels, which is harmless because names, not
+ids, bind a schema to the receiver.
 
 ## 5. Live frames: on-change, keyframes, stride
 
@@ -260,10 +263,28 @@ binary format, and it still does if the firmware is built with `TLM_BINARY 0`.
 In that build a backfilled line is sent with a `#` prefix in place of the
 `$`, so it is never taken for a live line.
 
-## 8. The phone copy
+## 8. The phone's stream
 
-With `TLM_MIRROR3` set (it is, at 115200), every live frame is also written,
-byte for byte, to `Serial3` (the ESP32 Bluetooth bridge, not fitted yet). The
-phone gets its own command path, `handlePhoneCommand()`, which today answers
-only `SCHEMA`, on `Serial3`. It cannot request backfill or send race-control
-commands, and replay frames and replies to the pit are not mirrored to it.
+With `TLM_MIRROR3` set (it is, at 115200), the car also sends live frames to
+`Serial3`, for the ESP32 Bluetooth relay. The frame format, CRC and schema are
+the same as the radio's, but it is a separate stream (until 2026-12-22 it was a
+byte-for-byte copy):
+
+- **Channels:** the radio's 25 plus four that only the HUD used to show, so the
+  phone can replace it. They are not on the radio, in backfill or in the log.
+
+  | id | name | type, scale | meaning |
+  |---|---|---|---|
+  | 47 | `lastLap` | `U32`, 1000 | last lap time in s; 0 = none yet |
+  | 48 | `deltaValid` | `U8` | 1 = `deltaBest` is worth showing (a lap is running and there is a reference for this track) |
+  | 49 | `calHold` | `U8` | hold still for the gyro calibration: eighths of the 5 s window left, 8 to 1; 0 = finished or given up |
+  | 50 | `accelWait` | `U8` | percent still to collect before the accelerometer is used; 0 = in use |
+
+- **Rate:** always 10 Hz, whatever `RATE` the radio is on.
+- **Never paused:** a log download or a radio `QUIET` does not stop it, because
+  a driver's display must not freeze when the pit wall does something.
+- **On-change and keyframes** work as in section 5, tracked separately.
+
+The phone has its own command path, `handlePhoneCommand()`, which answers only
+`SCHEMA`, on `Serial3`. It cannot request backfill or send race-control
+commands, and replay frames and replies to the pit are not sent to it.

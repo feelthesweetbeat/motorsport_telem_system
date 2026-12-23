@@ -122,6 +122,37 @@ fun main() {
         check("demo: channels shown", frames.last().values.size, s.schema?.radioCount)
     }
 
+    // The driver readout, against what updateHud() would show.
+    val names = listOf("calHold", "raceFlag", "pitRequested", "pitSpeed", "speedMph", "fixQual",
+        "lapCount", "lastLap", "deltaBest", "deltaValid", "accelWait")
+    val sch = Schema(names.mapIndexed { i, n -> Channel(i, n, 4, 1.0, "") }, null)
+    val base = mapOf("calHold" to 0.0, "raceFlag" to 71.0, "pitRequested" to 0.0, "pitSpeed" to 45.0,
+        "speedMph" to 88.9, "fixQual" to 1.0, "lapCount" to 3.0, "lastLap" to 79.917,
+        "deltaBest" to 0.4, "deltaValid" to 1.0, "accelWait" to 0.0)
+    fun show(label: String, vararg change: Pair<String, Double>, blink: Boolean = false, stale: Boolean = false) =
+        DriverView.lines(sch, base + change, stale, blink).toMap()[label]
+    check("dash cal", show("CAL", "calHold" to 5.0) to show("CAL"), "HOLD STILL  5/8 to go" to "done")
+    check("dash green, yellow", show("FLAG") to show("FLAG", "raceFlag" to 89.0, blink = true), "GREEN" to "YELLOW")
+    check("dash red flashes", show("FLAG", "raceFlag" to 82.0) to show("FLAG", "raceFlag" to 82.0, blink = true), "RED" to "*** RED ***")
+    check("dash speed", show("SPEED"), "88 mph")
+    check("dash speed floor", show("SPEED", "speedMph" to 2.87), "0 mph")
+    check("dash speed without a fix", show("SPEED", "fixQual" to 0.0), "0 mph  (no GPS fix)")
+    check("dash no pit call, limit hidden", show("PIT"), "-")
+    check("dash pit under limit", show("PIT", "pitRequested" to 1.0, "speedMph" to 45.0, blink = true), "PIT NOW  45 mph")
+    check("dash pit over limit", show("PIT", "pitRequested" to 1.0, "speedMph" to 45.1, blink = true), "PIT NOW  45 mph  TOO FAST")
+    check("dash limit steady while over", show("PIT", "pitRequested" to 1.0), "PIT NOW  45 mph")
+    check("dash pit, no limit", show("PIT", "pitRequested" to 1.0, "pitSpeed" to 0.0, blink = true), "*** PIT NOW ***")
+    check("dash last lap", show("LAST LAP") to show("LAST LAP", "lastLap" to 0.0), "1:19.9" to "-")
+    check("dash lap time rounds up a minute", DriverView.lapTime(59.96), "1:00.0")
+    check("dash delta", listOf(0.4, -0.5, 3.24).map { show("DELTA", "deltaBest" to it) },
+        listOf("+0.4 s  on pace", "-0.5 s  AHEAD", "+3.2 s  BEHIND"))
+    check("dash delta not valid", show("DELTA", "deltaValid" to 0.0), "-")
+    check("dash accel", show("ACCEL") to show("ACCEL", "accelWait" to 37.0), "in use" to "GPS only, 37% to go")
+    check("dash stale shows nothing", DriverView.lines(sch, base, true, true).map { it.second }.toSet(), setOf("-"))
+    check("dash old firmware says so",
+        DriverView.lines(Schema(sch.channels.filter { it.name != "lastLap" }, null), base, false, false).toMap()["LAST LAP"],
+        "not sent by this car")
+
     println(if (failed == 0) "vectors: all passed" else "vectors: $failed FAILED")
     if (failed > 0) exitProcess(1)
 }

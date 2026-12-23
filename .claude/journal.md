@@ -10,9 +10,13 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-23
+
+Flashed the firmware with the phone's own stream; it booted cleanly (IMU, card, GPS clock, calibration). The project owner confirmed the Android app connects over Bluetooth and works. The pit radio was checked after the flash: 25 of 51 channels, 9.8 Hz, no CRC failures or missed frames in 31 s. Still to do: drive with it.
+
 ## 2026-12-22
 
-Removed the SD stalls: the log syncs every 10 s, one write per loop pass; free space is found at startup; backfill starts never wait for the card. Soaked 2.6 h. The GPS had been silent since 2026-12-20; a USB replug revived it, cause unknown, and the car and GUI now report it. GPS bytes are collected by interrupt, so the heartbeat no longer costs sentences. With a fix, card backfill is ~50 frames/s. Not fixed: the HUD can freeze the loop just after boot (39 s once, 1 in 140 on test). Android: toolchain installed; Kotlin decoder matches Python.
+Removed the SD stalls: the log syncs every 10 s, one write per loop pass; free space is found at startup. Soaked 2.6 h. The GPS had been silent since 2026-12-20; a USB replug revived it, cause unknown, and car and GUI now report it. GPS bytes are collected by interrupt. Card backfill is ~50 frames/s with a fix. Not fixed: the HUD can freeze the loop just after boot (39 s once, 1 in 140 on test). Android: toolchain, Kotlin decoder matching Python, app with all HUD data over its own `Serial3` stream; not yet tried on the car.
 
 ## 2026-12-21
 

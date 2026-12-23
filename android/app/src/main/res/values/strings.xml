@@ -5,16 +5,18 @@
 <resources>
     <string name="app_name">TSL BT Dash</string>
     <string name="devices">Devices</string>
-    <string name="demo_start">Start demo</string>
-    <string name="demo_stop">Stop demo</string>
+    <string name="demo">Demo</string>
+    <string name="stop">Stop</string>
     <string name="idle">Not connected</string>
     <string name="demo_running">DEMO - not the car</string>
-    <string name="demo_stopped">Demo stopped</string>
+    <string name="connecting">Connecting to %1$s</string>
+    <string name="connected">Live: %1$s</string>
+    <string name="no_data">NO DATA from %1$s</string>
+    <string name="retrying">NO LINK to %1$s, retrying</string>
     <string name="paired_title">Paired devices</string>
     <string name="no_bluetooth">This phone has no Bluetooth</string>
     <string name="bluetooth_off">Bluetooth is off. Turn it on in Android\'s settings.</string>
     <string name="none_paired">Nothing is paired. Pair the relay in Android\'s Bluetooth settings first.</string>
     <string name="no_permission">Allow \"Nearby devices\" for this app to see paired devices.</string>
-    <string name="link_not_built">%1$s: connecting is not in this version yet</string>
     <string name="close">Close</string>
 </resources>

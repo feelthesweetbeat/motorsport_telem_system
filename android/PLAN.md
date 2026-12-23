@@ -1,6 +1,7 @@
 # Plan: bare-bones Android telemetry viewer
 
-**Status 2026-12-22:** phase 1 done; phase 2 built, not yet run on a phone; see
+**Status 2026-12-22:** phases 1 and 2 done, phase 3 working on the
+bench; not yet driven. The phone now gets its own stream, not a mirror; see
 [README.md](README.md). The relay passed a one-hour soak on 2026-12-20. The
 rest of this file is the plan as first written.
 

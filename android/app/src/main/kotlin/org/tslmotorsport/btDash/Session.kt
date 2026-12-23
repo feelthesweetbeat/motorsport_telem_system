@@ -4,52 +4,141 @@
 
 package org.tslmotorsport.btDash
 
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothSocket
 import android.os.SystemClock
 import telemetry.DemoStream
 import telemetry.Frame
 import telemetry.Schema
 import telemetry.TelemetryStream
+import java.io.IOException
+import java.util.UUID
+
+enum class Link { DEMO, CONNECTING, CONNECTED, RETRYING }
 
 /** What the screen needs, copied so the UI never touches the decoder's thread. */
 class Snapshot(
-    val schema: Schema?, val frame: Frame?, val frameAt: Long,
+    val link: Link, val schema: Schema?, val frame: Frame?, val frameAt: Long,
     val frames: Long, val crcRejects: Long, val missed: Long, val lastText: String,
 )
 
-/** Runs the demo stream through the decoder on its own thread until [stop]. */
-class DemoSession {
-    @Volatile var latest = Snapshot(null, null, 0, 0, 0, 0, ""); private set
+/** A source of telemetry, decoded on its own thread until [stop]. */
+abstract class Session(name: String, private var link: Link) {
+    @Volatile var latest = Snapshot(link, null, null, 0, 0, 0, 0, ""); private set
+    @Volatile protected var stopped = false; private set
 
     private var frame: Frame? = null
     private var frameAt = 0L
     private var lastText = ""
-    private val stream = TelemetryStream(
+    private var schema: Schema? = null         // kept over a dropout, for the greyed-out table
+    protected val stream = TelemetryStream(
         onFrame = { frame = it; frameAt = SystemClock.elapsedRealtime() },
         onText = { lastText = it },
+        onSchema = { schema = it },
     )
-
     private val thread = Thread({
+        try { run() } catch (_: InterruptedException) { /* stop() */ }
+    }, name)
+
+    protected abstract fun run()
+
+    fun start() = thread.start()
+
+    open fun stop() {
+        stopped = true
+        thread.interrupt()
+    }
+
+    protected fun feed(bytes: ByteArray, n: Int = bytes.size) {
+        stream.feed(bytes, n)
+        publish()
+    }
+
+    protected fun setLink(l: Link) {
+        link = l
+        publish()
+    }
+
+    private fun publish() {
+        latest = Snapshot(link, schema, frame, frameAt, stream.frames,
+            stream.crcRejects, stream.missed, lastText)
+    }
+}
+
+/** The synthetic car. */
+class DemoSession : Session("demo", Link.DEMO) {
+    override fun run() {
         val demo = DemoStream()
         feed(demo.schema)
         val start = SystemClock.elapsedRealtime()
         var k = 0
-        try {
-            while (true) {
-                feed(demo.tick(k++))
-                val wait = start + k * 100L - SystemClock.elapsedRealtime()
-                if (wait > 0) Thread.sleep(wait) else if (Thread.interrupted()) break
-            }
-        } catch (_: InterruptedException) {
-            // stop() was called
+        while (!stopped) {
+            feed(demo.tick(k++))
+            val wait = start + k * 100L - SystemClock.elapsedRealtime()
+            if (wait > 0) Thread.sleep(wait)
         }
-    }, "demo")
+    }
+}
 
-    fun start() = thread.start()
-    fun stop() = thread.interrupt()
+/** The real car, through the paired Bluetooth relay. Reconnects until stopped. */
+@SuppressLint("MissingPermission")              // MainActivity checks before creating one
+class BluetoothSession(private val device: BluetoothDevice) : Session("bluetooth", Link.CONNECTING) {
+    @Volatile private var socket: BluetoothSocket? = null
 
-    private fun feed(bytes: ByteArray) {
-        stream.feed(bytes)
-        latest = Snapshot(stream.schema, frame, frameAt, stream.frames,
-            stream.crcRejects, stream.missed, lastText)
+    override fun run() {
+        while (!stopped) {
+            try {
+                device.createRfcommSocketToServiceRecord(SERIAL_PORT).use { s ->
+                    socket = s
+                    if (stopped) return
+                    s.connect()
+                    stream.linkReset()
+                    setLink(Link.CONNECTED)
+                    receive(s)
+                }
+            } catch (_: IOException) {
+                // out of range, relay off, or stop() closed the socket
+            } catch (_: SecurityException) {
+                // permission withdrawn while running
+            }
+            if (stopped) return
+            setLink(Link.RETRYING)
+            Thread.sleep(RETRY_MS)
+        }
+    }
+
+    override fun stop() {
+        super.stop()
+        try { socket?.close() } catch (_: IOException) { }     // unblocks connect() and read()
+    }
+
+    private fun receive(s: BluetoothSocket) {
+        val buf = ByteArray(2048)
+        var askedAt = ask(s)
+        var misfits = stream.schemaRejects
+        while (!stopped) {
+            val n = s.inputStream.read(buf)
+            if (n < 0) return
+            feed(buf, n)
+            // Sending the list stalls the car's loop for about 0.2 s, so ask again
+            // only while it is missing, or if frames stop fitting it.
+            val need = stream.schema == null || stream.schemaRejects > misfits
+            if (need && SystemClock.elapsedRealtime() - askedAt > ASK_AGAIN_MS) {
+                askedAt = ask(s)
+                misfits = stream.schemaRejects
+            }
+        }
+    }
+
+    private fun ask(s: BluetoothSocket): Long {
+        s.outputStream.write("SCHEMA\n".toByteArray(Charsets.US_ASCII))
+        return SystemClock.elapsedRealtime()
+    }
+
+    private companion object {
+        val SERIAL_PORT: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+        const val RETRY_MS = 2000L
+        const val ASK_AGAIN_MS = 4000L
     }
 }

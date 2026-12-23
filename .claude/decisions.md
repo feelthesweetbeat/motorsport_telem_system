@@ -10,6 +10,18 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## The phone gets its own stream, not a copy of the radio's
+
+**2026-12-22 · Status: flashed, works on the bench (2026-12-23); not yet driven**
+
+The project owner said the app is to replace the HUD, so it must show all the
+HUD shows; that the extra data need not be backfilled; and that Bluetooth may
+differ from what the GUI gets. So `Serial3` now has its own encoder state: the
+radio's 25 channels plus `lastLap`, `deltaValid`, `calHold` and `accelWait`,
+always at 10 Hz, and not paused by a download, `QUIET` or `RATE`. The radio
+stream and backfill are unchanged. Cost: about 220 B of RAM. The HUD code
+stays for now and shares the same conditions, so the two cannot disagree.
+
 ## The log is synced to the card every 10 s, one write at a time
 
 **2026-12-22 · Status: implemented, flashed, bench-tested (2.6 h, no SD stall)**
@@ -177,7 +189,8 @@ A SparkFun Thing Plus ESP32-WROOM bridges `Serial3` to Bluetooth SPP.
 
 ## The phone gets a mirror of the live stream, a separate command path, and one command
 
-**2026-12-09 · Status: implemented and flashed**
+**2026-12-09 · Status: the mirror is superseded by "The phone gets its own
+stream" (2026-12-22); the separate command path stands**
 
 `Serial3` carries the same binary frames as the radio, byte for byte (framing
 shared through `binWriteWire`). It does **not** carry the SD-backfill replay or
