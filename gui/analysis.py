@@ -52,7 +52,7 @@ REF_DECIMALS_DEFAULT = 4
 def ref_decimals(name):
     """How many decimals channel `name` is worth storing to."""
     return REF_DECIMALS.get(un.unit(name), REF_DECIMALS_DEFAULT)
-from mapview import MapView, lonlat_to_meters
+from mapview import MapView, lonlat_to_meters, lonlat_to_meters_array
 from telemetry_gui import (load_log, parse_line, log_columns, GENERIC,
                            PALETTE)
 import fusion_full as ff
@@ -968,6 +968,7 @@ class LapAnalysis(QtWidgets.QWidget):
         self._ref_cache = {}                # path -> (mtime, size, ref)
         self.ref_curve = None               # the reference's line on the map
         self.map_curves = []                # per-lap traces drawn on the map
+        self.map_fused_curves = []          # the same laps, fused position
         self.map_marks = []                 # cursor positions drawn on the map
         self._map_laps = []                 # (lap index, colour) in palette order
         self._map_framed = False
@@ -1173,7 +1174,24 @@ class LapAnalysis(QtWidgets.QWidget):
         # in the same colours as the traces, so a feature in a channel can be
         # located on the track.
         self.map = MapView()
-        split.addWidget(self.map)
+        map_box = QtWidgets.QWidget()
+        map_v = QtWidgets.QVBoxLayout(map_box)
+        map_v.setContentsMargins(0, 0, 0, 0)
+        map_row = QtWidgets.QHBoxLayout()
+        self.map_raw_cb = QtWidgets.QCheckBox("Raw GPS (solid)")
+        self.map_raw_cb.setChecked(True)
+        self.map_raw_cb.setToolTip("Each lap's GPS path, in the lap's colour.")
+        self.map_fused_cb = QtWidgets.QCheckBox("Fused (dotted)")
+        self.map_fused_cb.setToolTip(
+            "The car's own GPS + IMU position (fusedLat / fusedLon) as logged,\n"
+            "in the lap's colour. Cursor markers stay on the raw GPS path.")
+        for _cb in (self.map_raw_cb, self.map_fused_cb):
+            _cb.toggled.connect(self._map_paths_changed)
+            map_row.addWidget(_cb)
+        map_row.addStretch(1)
+        map_v.addLayout(map_row)
+        map_v.addWidget(self.map, 1)
+        split.addWidget(map_box)
 
         # Stacked rows: one plot per channel plus a delta row pinned last,
         # each with its own value box on the right. A grid (rather than a
@@ -2200,15 +2218,41 @@ class LapAnalysis(QtWidgets.QWidget):
                         % (self.ref["name"], lt.format_time(rt), rt - best))
             self.window().statusBar().showMessage(msg, 10000)
 
+    def _map_paths_changed(self, *_):
+        for c in self.map_curves:
+            c.setVisible(self.map_raw_cb.isChecked())
+        for c in self.map_fused_curves:
+            c.setVisible(self.map_fused_cb.isChecked())
+
+    def _add_fused_curve(self, lap, colour):
+        """Draw one lap's fused path.
+
+        Read from the log as recorded, not from the filtered channels: it is
+        the car's own estimate being shown, and its 0,0 "no estimate" samples
+        must not be smoothed into the path.
+        """
+        lat, lon = self.raw.get("fusedLat"), self.raw.get("fusedLon")
+        if lat is None or lon is None or len(lat) != len(self.t):
+            return
+        m = (lt.lap_slice(self.t, lap) & np.isfinite(lat) & np.isfinite(lon)
+             & (lat != 0) & (lon != 0))
+        if m.sum() < 2:
+            return
+        xs, ys = lonlat_to_meters_array(lon[m], lat[m])
+        self.map_fused_curves.append(self.map.plot.plot(
+            xs, ys, pen=pg.mkPen(colour, width=2, style=QtCore.Qt.DotLine),
+            antialias=False))
+
     def _redraw_map(self, rows):
         """Show the selected laps on the satellite map, colour-matched.
 
         Uses the same palette index as the traces, so a feature seen in a
         channel can be found on the track.
         """
-        for c in self.map_curves:
+        for c in self.map_curves + self.map_fused_curves:
             self.map.plot.removeItem(c)
         self.map_curves = []
+        self.map_fused_curves = []
         if self.ref_curve is not None:
             self.map.plot.removeItem(self.ref_curve)
             self.ref_curve = None
@@ -2239,12 +2283,15 @@ class LapAnalysis(QtWidgets.QWidget):
                 xs, ys, pen=pg.mkPen(colour, width=2),
                 antialias=False)
             self.map_curves.append(curve)
+            self._add_fused_curve(lap, colour)
             # The palette index is assigned here and nowhere else, so the cursor
             # markers read it back from this list rather than recomputing it -
             # the two cannot drift out of step that way.
             self._map_laps.append((r, colour))
             allx += xs
             ally += ys
+
+        self._map_paths_changed()
 
         # The reference's own racing line, where it saved lat/lon. Worth having
         # on the map for the reason the whole feature exists: a tenth lost in

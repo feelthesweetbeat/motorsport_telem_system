@@ -2079,6 +2079,16 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         self.xaxis_combo.addItems(["Uptime (s)", "Distance into lap (m)"])
         self.xaxis_combo.currentIndexChanged.connect(self._rebuild_curves)
         view_form.addRow("X axis", self.xaxis_combo)
+        self.map_raw_cb = QtWidgets.QCheckBox("Map: raw GPS (blue)")
+        self.map_raw_cb.setChecked(True)
+        self.map_raw_cb.setToolTip("The position exactly as the receiver sent it.")
+        self.map_fused_cb = QtWidgets.QCheckBox("Map: fused (amber)")
+        self.map_fused_cb.setToolTip(
+            "The car's own GPS + IMU position (fusedLat / fusedLon).\n"
+            "Blank until the car's estimator has started.")
+        for _cb in (self.map_raw_cb, self.map_fused_cb):
+            _cb.toggled.connect(self._map_paths_changed)
+            view_form.addRow(_cb)
         self.backfill_cb = QtWidgets.QCheckBox("Backfill dropped frames")
         self.backfill_cb.setChecked(True)
         self.backfill_cb.setToolTip(
@@ -2152,6 +2162,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         plot_splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self.map = MapView()
         self._enable_gpu(self.map.widget)
+        self._map_paths_changed()
         plot_splitter.addWidget(self.map)
         plot_splitter.addWidget(self.graph)
         plot_splitter.setSizes([420, 780])
@@ -2866,8 +2877,12 @@ class TelemetryWindow(QtWidgets.QMainWindow):
                     f"{self.rows_received} rows   {rate:.1f} rows/s   "
                     f"{skipped} non-telemetry lines skipped")
 
+    def _map_paths_changed(self, *_):
+        self.map.show_paths(self.map_raw_cb.isChecked(),
+                            self.map_fused_cb.isChecked())
+
     def _refresh_map(self, n):
-        """Update the GPS trace, and (re)load tiles when the area changes.
+        """Update the map's paths, and (re)load tiles when the area changes.
 
         Throttled to 2Hz: the trace is cheap but tile placement is not, and the
         map only needs to keep up with GPS, which updates at ~1Hz anyway.
@@ -2876,6 +2891,12 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         if now - self._map_last_update < 0.5:
             return
         self._map_last_update = now
+
+        # Before the raw path's early return: the fused estimate can carry on
+        # through a GPS dropout. 0,0 is what the car sends with no estimate.
+        flat, flon = self.data["fusedLat"][:n], self.data["fusedLon"][:n]
+        ok = np.isfinite(flat) & np.isfinite(flon) & (flat != 0) & (flon != 0)
+        self.map.set_fused(flat[ok], flon[ok])
 
         lats = self.data["latitude"][:n]
         lons = self.data["longitude"][:n]

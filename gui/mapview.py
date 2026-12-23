@@ -44,6 +44,9 @@ import units as un
 TILE_SIZE = 256
 EARTH_RADIUS = 6378137.0
 ORIGIN_SHIFT = math.pi * EARTH_RADIUS          # 20037508.34
+
+# The car's fused position, drawn beside the raw GPS path on the live map.
+FUSED_COLOUR = "#FFB300"
 import paths
 
 # One tile directory, read and written: ~4200 files and 65 MB, which is why
@@ -310,6 +313,12 @@ class MapView(QtWidgets.QWidget):
         self.track = self.plot.plot([], [], pen=pg.mkPen("#00E5FF", width=2))
         self.marker = self.plot.plot([], [], pen=None, symbol="o", symbolSize=10,
                                      symbolBrush="#FF5252", symbolPen="w")
+        # The car's fused estimate of the same path. Empty unless set_fused()
+        # is called, so the other tabs that use this widget are unaffected.
+        self.fused = self.plot.plot([], [], pen=pg.mkPen(FUSED_COLOUR, width=2))
+        self.fused_marker = self.plot.plot(
+            [], [], pen=None, symbol="d", symbolSize=11,
+            symbolBrush=FUSED_COLOUR, symbolPen="w")
 
         self.note = pg.TextItem("", color="#909090", anchor=(0, 1))
         self.plot.addItem(self.note, ignoreBounds=True)
@@ -563,6 +572,23 @@ class MapView(QtWidgets.QWidget):
 
         self._track_xy = (xs, ys)
         self.note.setPos(xs.min(), ys.min())
+
+    def set_fused(self, lats, lons):
+        """Update the fused path and its marker. Never affects the framing."""
+        if lats is None or len(lats) == 0:
+            self.fused.setData([], [])
+            self.fused_marker.setData([], [])
+            return
+        xs, ys = lonlat_to_meters_array(lons, lats)
+        self.fused.setData(xs, ys)
+        self.fused_marker.setData([xs[-1]], [ys[-1]])
+
+    def show_paths(self, raw, fused):
+        """Show or hide the raw GPS and fused paths, each with its marker."""
+        self.track.setVisible(raw)
+        self.marker.setVisible(raw)
+        self.fused.setVisible(fused)
+        self.fused_marker.setVisible(fused)
 
     def frame_track(self):
         """Zoom to fit the track, with a little margin. Triggers a tile load.

@@ -87,8 +87,10 @@ class RocketTelemetryWindow(TelemetryWindow):
 
     # Rows in the View box that belong to the car. Reference and X-axis are
     # about laps, Track picks a circuit, Backfill re-requests dropped frames
-    # from an SD card the rocket does not have.
-    VIEW_ROWS_TO_HIDE = ("ref_combo", "track_combo", "xaxis_combo", "backfill_cb")
+    # from an SD card the rocket does not have, and it sends no fused position
+    # to choose on the map.
+    VIEW_ROWS_TO_HIDE = ("ref_combo", "track_combo", "xaxis_combo", "backfill_cb",
+                         "map_raw_cb", "map_fused_cb")
 
     STATUS_MAX_LINES = 400
 
