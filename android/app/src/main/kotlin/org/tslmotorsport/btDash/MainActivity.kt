@@ -11,6 +11,7 @@ import android.app.AlertDialog
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -21,20 +22,34 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import telemetry.Channel
+import telemetry.Dash
 import telemetry.DriverView
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.log10
 
-/** One screen: what the HUD shows, then counters, every channel, and the car's last text line. */
+/** A start screen, the driving screen, and a details screen: the same as text, counters and every channel. */
 class MainActivity : Activity() {
+    private lateinit var dash: DashView
+    private lateinit var details: LinearLayout
+    private lateinit var home: LinearLayout
+    private lateinit var homeStatus: TextView
+    private lateinit var disconnect: Button
+    private lateinit var back: Button
+    private var backCallback: Any? = null                  // OnBackInvokedCallback, Android 13+
     private lateinit var status: TextView
     private lateinit var driver: TextView
     private lateinit var counters: TextView
@@ -51,48 +66,132 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
-            session?.let { show(it.latest) } ?: showDriver(null)
+            session?.let { show(it.latest) } ?: showIdle()
             handler.postDelayed(this, REFRESH_MS)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = dp(12)
-        status = TextView(this).apply { textSize = 20f; setText(R.string.idle) }
-        driver = TextView(this).apply { textSize = 18f; typeface = Typeface.MONOSPACE; setPadding(0, dp(6), 0, dp(6)) }
-        counters = TextView(this).apply { textSize = 14f; typeface = Typeface.MONOSPACE; setLines(2) }
-        message = TextView(this).apply { textSize = 14f; setPadding(0, dp(6), 0, 0) }
-        fun button(text: Int, action: () -> Unit) = Button(this).apply { setText(text); setOnClickListener { action() } }
-        val buttons = listOf(
-            button(R.string.devices) { askThenListDevices() },
-            button(R.string.demo) { begin(DemoSession()) },
-            button(R.string.stop) { stopByHand() },
-        )
+        val strip = dp(48)
+        dash = DashView(this, strip.toFloat())
+        status = TextView(this).apply { textSize = 18f }
+        driver = TextView(this).apply { textSize = 15f; typeface = Typeface.MONOSPACE; setPadding(0, dp(6), 0, dp(6)) }
+        counters = TextView(this).apply { textSize = 13f; typeface = Typeface.MONOSPACE; setLines(2) }
+        message = TextView(this).apply { textSize = 13f; setPadding(0, dp(6), 0, 0) }
         list = ListView(this).apply { adapter = rows; selector = getDrawable(android.R.color.transparent)!! }
+        fun button(text: Int, size: Float, action: () -> Unit) =
+            Button(this).apply { setText(text); textSize = size; setOnClickListener { action() } }
+        back = button(R.string.back, 14f) { goHome() }
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            addView(status)
-            addView(driver)
-            addView(counters)
-            addView(LinearLayout(context).apply {
-                buttons.forEach { addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
-            })
-            addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            addView(message)
-        }
-        // From Android 15 the app is drawn under the system bars; keep clear of them.
-        root.setOnApplyWindowInsetsListener { v, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
-                val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(pad + i.left, pad + i.top, pad + i.right, pad + i.bottom)
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        fun row(height: Int, vararg buttons: Button) = LinearLayout(this).apply {
+            buttons.forEach {
+                addView(it, LinearLayout.LayoutParams(0, height, 1f).apply { setMargins(dp(6), dp(6), dp(6), dp(6)) })
             }
+        }
+        homeStatus = TextView(this).apply { textSize = 18f; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(12)) }
+        disconnect = button(R.string.disconnect, 14f) { disconnectByHand() }
+        home = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(TextView(context).apply { setText(R.string.app_name); textSize = 28f; gravity = Gravity.CENTER })
+            addView(homeStatus)
+            addView(row(dp(110), button(R.string.device, 24f) { askThenListDevices() },
+                button(R.string.demo, 24f) { begin(DemoSession()); open(dash) },
+                button(R.string.dash, 24f) { resumeLastDevice(); open(dash) }))
+            addView(row(dp(52), button(R.string.details, 14f) { resumeLastDevice(); open(details) }, disconnect))
+        }
+        val left = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            listOf(status, driver, counters, message).forEach { addView(it) }
+        }
+        details = LinearLayout(this).apply {
+            addView(ScrollView(context).apply { addView(left) }, LinearLayout.LayoutParams(0, match, 1f))
+            addView(list, LinearLayout.LayoutParams(0, match, 1f))
+        }
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(dash)
+            addView(details)
+            addView(home)
+            addView(back, FrameLayout.LayoutParams(wrap, strip, Gravity.TOP or Gravity.END))
+        }
+        // The dash fills the screen, but nothing except its bar goes under a camera cutout.
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val cut = if (Build.VERSION.SDK_INT >= 28) insets.displayCutout else null
+            val l = if (Build.VERSION.SDK_INT >= 28) cut?.safeInsetLeft ?: 0 else 0
+            val r = if (Build.VERSION.SDK_INT >= 28) cut?.safeInsetRight ?: 0 else 0
+            dash.keepClear(l, r)
+            details.setPadding(l + dp(12), strip, r + dp(12), dp(8))
+            home.setPadding(l + dp(24), dp(8), r + dp(24), dp(8))
+            (back.layoutParams as FrameLayout.LayoutParams).rightMargin = r + dp(8)
+            back.requestLayout()
             insets
         }
+        if (Build.VERSION.SDK_INT in 30..34) {              // from 15 this is always so
+            @Suppress("DEPRECATION")
+            window.setDecorFitsSystemWindows(false)
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         setContentView(root)
+        open(home)
     }
+
+    private fun open(screen: View) {
+        for (v in listOf(home, dash, details)) v.visibility = if (v === screen) View.VISIBLE else View.GONE
+        back.visibility = if (screen === home) View.GONE else View.VISIBLE
+        // Android's back gesture means the same as the button; on the start screen it leaves the app.
+        if (Build.VERSION.SDK_INT >= 33) {
+            (backCallback as? OnBackInvokedCallback)?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            backCallback = if (screen === home) null else OnBackInvokedCallback { goHome() }.also {
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
+            }
+        }
+    }
+
+    /** The car stays connected behind the start screen; the demo ends. */
+    private fun goHome() {
+        if (session is DemoSession) {
+            end()
+            resumeLastDevice()
+        }
+        open(home)
+    }
+
+    @Deprecated("Android 12 and older; newer ones use the callback in open()")
+    @SuppressLint("GestureBackNavigation")      // newer ones are handled
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() = if (home.visibility == View.VISIBLE) super.onBackPressed() else goHome()
+
+    /** Dialogs bring the system bars back, so hide them each time focus returns. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideBars()
+    }
+
+    private fun hideBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.run {
+                systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsets.Type.systemBars())
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        }
+    }
+
+    /** Something the user has to act on, visible on any screen. */
+    private fun tell(text: Int) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
     override fun onStart() {
         super.onStart()
@@ -120,21 +219,30 @@ class MainActivity : Activity() {
         session = null
         stale = true
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        status.setText(R.string.idle)
+        showIdle()
         rows.notifyDataSetChanged()
     }
 
-    /** Stop pressed: also do not reconnect to the car next time the app opens. */
-    private fun stopByHand() {
+    /** Disconnect pressed: also do not reconnect to the car next time the app opens. */
+    private fun disconnectByHand() {
         if (session is BluetoothSession) prefs().edit().remove(LAST_DEVICE).apply()
         end()
     }
 
     private fun prefs() = getPreferences(MODE_PRIVATE)
 
+    private fun showIdle() {
+        status.setText(R.string.idle)
+        showDriver(null)
+    }
+
     private fun showDriver(s: Snapshot?) {
         val blinkOn = SystemClock.elapsedRealtime() / 250 % 2 == 0L        // 2 Hz, as the HUD
-        driver.text = DriverView.lines(s?.schema, s?.frame?.values ?: emptyMap(), stale, blinkOn)
+        val values = s?.frame?.values ?: emptyMap()
+        homeStatus.text = status.text
+        disconnect.isEnabled = session != null
+        dash.show(Dash.of(s?.schema, values, stale), status.text.toString(), !stale, blinkOn)
+        driver.text = DriverView.lines(s?.schema, values, stale, blinkOn)
             .joinToString("\n") { (label, text) -> label.padEnd(9) + text }
     }
 
@@ -173,7 +281,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) listDevices()
-        else if (results.isNotEmpty()) message.setText(R.string.no_permission)
+        else if (results.isNotEmpty()) tell(R.string.no_permission)
     }
 
     private fun mayConnect() = Build.VERSION.SDK_INT < 31 ||
@@ -199,13 +307,13 @@ class MainActivity : Activity() {
     @SuppressLint("MissingPermission")          // askThenListDevices() has checked
     private fun listDevices() {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
-        if (adapter == null) { message.setText(R.string.no_bluetooth); return }
-        if (!adapter.isEnabled) { message.setText(R.string.bluetooth_off); return }
+        if (adapter == null) { tell(R.string.no_bluetooth); return }
+        if (!adapter.isEnabled) { tell(R.string.bluetooth_off); return }
         val devices = adapter.bondedDevices.sortedBy { it.name ?: it.address }
-        if (devices.isEmpty()) { message.setText(R.string.none_paired); return }
+        if (devices.isEmpty()) { tell(R.string.none_paired); return }
         AlertDialog.Builder(this)
             .setTitle(R.string.paired_title)
-            .setItems(devices.map { it.name ?: it.address }.toTypedArray()) { _, i -> connect(devices[i]) }
+            .setItems(devices.map { it.name ?: it.address }.toTypedArray()) { _, i -> connect(devices[i]); open(dash) }
             .setNegativeButton(R.string.close, null)
             .show()
     }

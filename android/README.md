@@ -7,8 +7,12 @@ relay. [PLAN.md](PLAN.md) has the scope and phases;
 **Status, 2026-12-22:** version 0.3 shows everything the driver HUD shows, as
 text, and connects to the car through the relay. Version 0.2 (demo only) ran on
 Android 17. On 2026-12-23 the project owner confirmed 0.3 connecting and working
-with the new firmware on the bench. Not yet done: a drive, a long run,
+with the new firmware on the bench, on Android 17 and on Android 13 (Samsung
+Galaxy A32 5G). Not yet done: a drive, a long run,
 and measured reconnect times.
+
+Version 0.5 (2026-12-23) adds the start screen and the landscape dash; the
+project owner approved its look on a phone.
 
 App id `org.tslmotorsport.btDash` (permanent; a new id would be a separate
 app), shown as "TSL BT Dash", Android 8 (API 26) and newer.
@@ -25,6 +29,11 @@ The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. Copy it to the
 phone and open it, or, with USB debugging on, run
 `android\toolchain\sdk\platform-tools\adb.exe install -r <apk>`.
 
+If the phone only says "App not installed", Google Play Protect may be blocking
+it: turn off **Scan apps with Play Protect** (Play Store, profile picture, Play
+Protect, gear icon), install, then turn it back on. Seen with 0.3 on a Samsung
+Galaxy A32 5G, Android 13 (2026-12-23).
+
 The cross-check needs the Python that runs the GUI (`-Python <path>` if it is
 not in the usual place).
 
@@ -33,6 +42,7 @@ not in the usual place).
 | `decoder/src/main/.../Decoder.kt` | the decoder; no Android imports |
 | `decoder/src/test/.../Vectors.kt` | fixed vectors, including the worked example in the framing doc |
 | `decoder/src/main/.../DriverView.kt` | what the HUD shows, as text lines |
+| `decoder/src/main/.../Dash.kt` | what the driving screen shows; `DashPainter.kt` in `app/` draws it |
 | `decoder/src/main/.../Demo.kt` | the synthetic car behind the Demo button |
 | `app/` | the app: one activity, no libraries |
 | `crosscheck.py`, `Crosscheck.kt` | a random stream decoded by Python and Kotlin, every value compared bit for bit |
@@ -47,8 +57,23 @@ does not exactly fit the schema.
 ## Using it
 
 Pair the relay (`tslMotorsport_BT_Dash`) in Android's settings, then tap
-**Devices** and pick it. The app reconnects by itself after a dropout and when
-it is reopened; **Stop** ends that. The screen stays on while it is running.
+**Device** and pick it; the dash opens. The app reconnects by itself after a
+dropout and when it is reopened; **Disconnect** ends that. The screen stays on
+while there is a source. **Back** returns to the start screen: the car stays
+connected, the demo ends.
+
+**Dash** is the driving screen, landscape only:
+
+| Part | Shows |
+|---|---|
+| FLAG | green, yellow, or flashing red |
+| LAST LAP | m:ss.t |
+| LAP | lap number |
+| CAL | HOLD STILL and its progress, then CAL OK, with the accelerometer's % to go under it |
+| PIT | the call and the limit; flashes red and says TOO FAST over the limit |
+| Bar | `deltaBest`, zero in the middle, 4 s to each side: slower fills left in red, faster fills right in green. The number keeps the true value beyond 4 s |
+
+**Details** has everything the HUD shows as text, the counters and every channel:
 
 | Line | Shows | On the HUD |
 |---|---|---|
@@ -61,9 +86,10 @@ it is reopened; **Stop** ends that. The screen stays on while it is running.
 | DELTA | seconds to best, AHEAD / BEHIND / on pace | compass ring and digits |
 | ACCEL | "GPS only" and % to go, or "in use" | k, m, h letters and digits |
 
-If nothing has arrived for 1 s every line goes blank and the status says so: a
+If nothing has arrived for 1 s everything on both screens goes blank and the status says so: a
 stale flag must never look current. "not sent by this car" means the firmware
-is older than 2026-12-22. The rules are in `DriverView.kt`.
+is older than 2026-12-22 (the dash only shows a dash for those). The rules are in
+`Dash.kt` and `DriverView.kt`.
 
 ## Toolchain
 

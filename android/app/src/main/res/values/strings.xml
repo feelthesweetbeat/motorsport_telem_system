@@ -4,9 +4,12 @@
      SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="app_name">TSL BT Dash</string>
-    <string name="devices">Devices</string>
+    <string name="device">Device</string>
     <string name="demo">Demo</string>
-    <string name="stop">Stop</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="back">Back</string>
+    <string name="details">Details</string>
+    <string name="dash">Dash</string>
     <string name="idle">Not connected</string>
     <string name="demo_running">DEMO - not the car</string>
     <string name="connecting">Connecting to %1$s</string>

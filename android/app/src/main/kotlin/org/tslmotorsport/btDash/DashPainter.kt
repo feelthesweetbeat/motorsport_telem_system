@@ -1,0 +1,203 @@
+// Copyright (C) 2026 T. S. Lui <feelthesweetbeat@gmail.com>
+// Developed with the help of Claude Code.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package org.tslmotorsport.btDash
+
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import telemetry.Dash
+import kotlin.math.abs
+
+/** Draws the driving screen. What to show is decided in [Dash]; this only places and colours it. */
+class DashPainter {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val box = RectF()
+    private val bold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+
+    /**
+     * [strip] is the height kept for the status line and the menu button;
+     * [left] and [right] keep the tiles clear of a camera cutout. The delta bar
+     * ignores those: it spans the whole screen, with zero at its centre.
+     */
+    fun draw(c: Canvas, w: Float, h: Float, strip: Float, left: Float, right: Float,
+             d: Dash, status: String, live: Boolean, blinkOn: Boolean) {
+        c.drawColor(BLACK)
+        val gap = h * 0.025f
+        val x0 = left + gap
+        val x1 = w - right - gap
+        val tileBottom = h * 0.63f
+
+        paint.color = if (live) GREEN else RED
+        c.drawCircle(x0 + strip * 0.25f, strip / 2, strip * 0.13f, paint)
+        text(c, status, x0 + strip * 0.55f, strip / 2, (x1 - x0) * 0.7f, strip * 0.4f, WHITE, Paint.Align.LEFT)
+
+        val side = (x1 - x0 - 2 * gap) * 0.31f
+        flag(c, d, x0, strip, x0 + side, tileBottom, blinkOn)
+        pit(c, d, x1 - side, strip, x1, tileBottom, blinkOn)
+        val m0 = x0 + side + gap
+        val m1 = x1 - side - gap
+        val split = strip + (tileBottom - strip) * 0.58f
+        lastLap(c, d, m0, strip, m1, split - gap / 2)
+        val lapEnd = m0 + (m1 - m0) * 0.36f
+        lap(c, d, m0, split + gap / 2, lapEnd, tileBottom)
+        cal(c, d, lapEnd + gap, split + gap / 2, m1, tileBottom)
+        delta(c, d, w, tileBottom + gap, h)
+    }
+
+    private fun flag(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float, blinkOn: Boolean) {
+        val (fill, ink, word) = when (d.flag) {
+            'G' -> Triple(GREEN, BLACK, "GREEN")
+            'Y' -> Triple(YELLOW, BLACK, "YELLOW")
+            'R' -> Triple(if (blinkOn) RED else DARK_RED, WHITE, "RED")
+            else -> Triple(TILE, GREY, "-")
+        }
+        tile(c, l, t, r, b, fill)
+        label(c, "FLAG", l, t, r, b, ink)
+        text(c, word, (l + r) / 2, (t + b) / 2, (r - l) * 0.86f, (b - t) * 0.36f, ink)
+    }
+
+    private fun pit(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float, blinkOn: Boolean) {
+        val x = (l + r) / 2
+        val wide = (r - l) * 0.86f
+        val tall = b - t
+        if (d.pitCalled != true) {
+            tile(c, l, t, r, b, TILE)
+            label(c, "PIT", l, t, r, b, GREY)
+            text(c, "-", x, (t + b) / 2, wide, tall * 0.36f, GREY)
+            return
+        }
+        // Too fast flashes red; a call with no limit flashes, as on the HUD.
+        val fill = when {
+            d.tooFast -> if (blinkOn) RED else DARK_RED
+            d.pitLimit == 0 && !blinkOn -> DARK_AMBER
+            else -> AMBER
+        }
+        val ink = if (fill == AMBER) BLACK else WHITE
+        tile(c, l, t, r, b, fill)
+        if (d.pitLimit == 0) {
+            text(c, "PIT NOW", x, (t + b) / 2, wide, tall * 0.36f, ink)
+            return
+        }
+        text(c, "PIT NOW", x, t + tall * 0.16f, wide, tall * 0.17f, ink)
+        text(c, "${d.pitLimit}", x, t + tall * 0.49f, wide, tall * 0.46f, ink)
+        text(c, if (d.tooFast) "TOO FAST" else "mph limit", x, t + tall * 0.84f, wide, tall * 0.17f, ink)
+    }
+
+    private fun lastLap(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float) {
+        tile(c, l, t, r, b, TILE)
+        label(c, "LAST LAP", l, t, r, b, GREY)
+        text(c, d.lastLap ?: "-", (l + r) / 2, t + (b - t) * 0.61f, (r - l) * 0.9f, (b - t) * 0.58f,
+            if (d.lastLap == null) GREY else WHITE)
+    }
+
+    private fun lap(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float) {
+        tile(c, l, t, r, b, TILE)
+        val ink = if (d.lap == null) GREY else WHITE
+        val tall = b - t
+        text(c, "LAP", l + tall * 0.12f, t + tall * 0.2f, r - l, tall * 0.22f, GREY, Paint.Align.LEFT)
+        text(c, d.lap?.toString() ?: "-", (l + r) / 2, t + tall * 0.62f, (r - l) * 0.86f, tall * 0.6f, ink)
+    }
+
+    private fun cal(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float) {
+        val x = (l + r) / 2
+        val y = (t + b) / 2
+        val wide = (r - l) * 0.9f
+        val tall = b - t
+        val left = d.calLeft
+        val wait = d.accelWait ?: 0
+        if (left == null || left == 0) {
+            tile(c, l, t, r, b, TILE)
+            when {
+                left == null -> text(c, "CAL  -", x, y, wide, tall * 0.34f, GREY)
+                wait > 0 -> {
+                    text(c, "CAL OK", x, t + tall * 0.33f, wide, tall * 0.34f, GREEN)
+                    text(c, "accel $wait% to go", x, t + tall * 0.74f, wide, tall * 0.22f, GREY)
+                }
+                else -> text(c, "CAL OK", x, y, wide, tall * 0.4f, GREEN)
+            }
+            return
+        }
+        tile(c, l, t, r, b, AMBER)
+        text(c, "HOLD STILL", x, t + tall * 0.33f, wide, tall * 0.36f, BLACK)
+        // Eight blocks, filling as the calibration completes.
+        val step = wide / 8
+        for (i in 0 until 8) {
+            paint.color = if (i < 8 - left) BLACK else DARK_AMBER
+            val bx = x - wide / 2 + i * step
+            c.drawRect(bx + step * 0.06f, t + tall * 0.64f, bx + step * 0.94f, t + tall * 0.84f, paint)
+        }
+    }
+
+    /** Zero in the middle; slower fills left in red, faster fills right in green. */
+    private fun delta(c: Canvas, d: Dash, w: Float, t: Float, b: Float) {
+        val tall = b - t
+        val mid = w / 2
+        val barTop = t + tall * 0.42f
+        val barBottom = t + tall * 0.82f
+        val v = d.deltaText
+        val ink = when { v == null -> GREY; v == "0.0" -> WHITE; d.bar < 0 -> RED; else -> GREEN }
+        text(c, v ?: "no delta", mid, t + tall * 0.19f, w * 0.3f, tall * if (v == null) 0.2f else 0.42f, ink)
+        val edge = w * 0.04f
+        text(c, "SLOWER", edge, t + tall * 0.24f, w * 0.25f, tall * 0.17f, GREY, Paint.Align.LEFT)
+        text(c, "FASTER", w - edge, t + tall * 0.24f, w * 0.25f, tall * 0.17f, GREY, Paint.Align.RIGHT)
+
+        paint.color = TILE
+        c.drawRect(0f, barTop, w, barBottom, paint)
+        val end = mid + (d.bar * mid).toFloat()
+        paint.color = ink
+        if (v != null) c.drawRect(minOf(mid, end), barTop, maxOf(mid, end), barBottom, paint)
+
+        val span = Dash.DELTA_SPAN_S.toInt()
+        for (s in -span..span) {
+            val x = mid + mid * s / span
+            if (abs(s) < span) {
+                val half = if (s == 0) w * 0.003f else w * 0.001f
+                paint.color = if (s == 0) WHITE else GREY
+                c.drawRect(x - half, barTop - (if (s == 0) tall * 0.03f else 0f), x + half, barBottom, paint)
+                text(c, "${abs(s)}", x, t + tall * 0.91f, w * 0.1f, tall * 0.13f, GREY)
+            } else {
+                text(c, "$span s", if (s < 0) edge else w - edge, t + tall * 0.91f, w * 0.1f, tall * 0.13f, GREY,
+                    if (s < 0) Paint.Align.LEFT else Paint.Align.RIGHT)
+            }
+        }
+    }
+
+    private fun tile(c: Canvas, l: Float, t: Float, r: Float, b: Float, fill: Int) {
+        paint.color = fill
+        box.set(l, t, r, b)
+        c.drawRoundRect(box, (r - l) * 0.04f, (r - l) * 0.04f, paint)
+    }
+
+    private fun label(c: Canvas, s: String, l: Float, t: Float, r: Float, b: Float, ink: Int) {
+        val size = minOf((b - t) * 0.17f, (r - l) * 0.09f)
+        text(c, s, l + size * 0.7f, t + size * 0.95f, r - l, size, ink, Paint.Align.LEFT)
+    }
+
+    /** One line, centred on [y] by its capitals, shrunk if it would be wider than [maxWidth]. */
+    private fun text(c: Canvas, s: String, x: Float, y: Float, maxWidth: Float, size: Float, ink: Int,
+                     align: Paint.Align = Paint.Align.CENTER) {
+        paint.typeface = bold
+        paint.textAlign = align
+        paint.color = ink
+        paint.textSize = size
+        val wide = paint.measureText(s)
+        if (wide > maxWidth) paint.textSize = size * maxWidth / wide
+        c.drawText(s, x, y + paint.textSize * 0.36f, paint)
+    }
+
+    private companion object {
+        const val BLACK = 0xFF000000.toInt()
+        const val WHITE = 0xFFFFFFFF.toInt()
+        const val GREY = 0xFF9AA0A6.toInt()
+        const val TILE = 0xFF1E2124.toInt()
+        const val GREEN = 0xFF00C853.toInt()
+        const val YELLOW = 0xFFFFD600.toInt()
+        const val RED = 0xFFFF1F1F.toInt()
+        const val DARK_RED = 0xFF5A0000.toInt()
+        const val AMBER = 0xFFFF9100.toInt()
+        const val DARK_AMBER = 0xFF7A4500.toInt()
+    }
+}

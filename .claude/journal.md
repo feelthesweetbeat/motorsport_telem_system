@@ -12,7 +12,7 @@ the day's main result, not complete logs.
 
 ## 2026-12-23
 
-Flashed the firmware with the phone's own stream; it booted cleanly (IMU, card, GPS clock, calibration). The project owner confirmed the Android app connects over Bluetooth and works. The pit radio was checked after the flash: 25 of 51 channels, 9.8 Hz, no CRC failures or missed frames in 31 s. Still to do: drive with it.
+Flashed the firmware with the phone's own stream; it booted cleanly (IMU, card, GPS clock, calibration). The project owner confirmed the Android app shows live data over Bluetooth on Android 17 and 13 (Play Protect had to be paused to install on 13). The pit radio was checked after the flash: 25 of 51 channels, 9.8 Hz, no CRC failures or missed frames in 31 s. App 0.5: start screen and a landscape driving screen with a delta bar; the project owner approved it on a phone. Still to do: drive.
 
 ## 2026-12-22
 

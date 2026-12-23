@@ -153,6 +153,27 @@ fun main() {
         DriverView.lines(Schema(sch.channels.filter { it.name != "lastLap" }, null), base, false, false).toMap()["LAST LAP"],
         "not sent by this car")
 
+    // The driving screen.
+    fun dash(vararg change: Pair<String, Double>, stale: Boolean = false) = Dash.of(sch, base + change, stale)
+    check("bar: slower goes left, faster right, clamped at 4 s",
+        listOf(2.0, -1.0, 0.0, 4.0, 9.0, -9.0).map { dash("deltaBest" to it).bar + 0.0 }, listOf(-0.5, 0.25, 0.0, -1.0, -1.0, 1.0))
+    check("bar text keeps the true value", listOf(9.04, -1.26, -0.04).map { dash("deltaBest" to it).deltaText },
+        listOf("+9.0", "-1.3", "0.0"))
+    check("bar empty until delta is valid", dash("deltaValid" to 0.0).run { deltaText to delta }, null to null)
+    check("screen flags", listOf(71.0, 89.0, 82.0, 0.0).map { dash("raceFlag" to it).flag }, listOf('G', 'Y', 'R', null))
+    check("screen pit: no call", dash().run { Triple(pitCalled, pitLimit, tooFast) }, Triple(false, 0, false))
+    check("screen pit: at the limit", dash("pitRequested" to 1.0, "speedMph" to 45.0).run { Triple(pitCalled, pitLimit, tooFast) },
+        Triple(true, 45, false))
+    check("screen pit: over it", dash("pitRequested" to 1.0, "speedMph" to 45.1).tooFast, true)
+    check("screen pit: no limit given", dash("pitRequested" to 1.0, "pitSpeed" to 0.0).run { pitLimit to tooFast }, 0 to false)
+    check("screen lap number", dash().lap to dash("lapCount" to 0.0).lap, 3 to 0)
+    check("screen last lap", dash().lastLap to dash("lastLap" to 0.0).lastLap, "1:19.9" to null)
+    check("screen cal", dash("calHold" to 5.0).calLeft to dash().calLeft, 5 to 0)
+    check("screen stale is all blank",
+        dash("pitRequested" to 1.0, stale = true).run { listOf(calLeft, accelWait, flag, pitCalled, lap, lastLap, delta, deltaText) }.toSet(),
+        setOf(null))
+    check("screen stale: no pit warning", dash("pitRequested" to 1.0, stale = true).tooFast, false)
+
     println(if (failed == 0) "vectors: all passed" else "vectors: $failed FAILED")
     if (failed > 0) exitProcess(1)
 }

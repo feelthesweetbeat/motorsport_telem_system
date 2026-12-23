@@ -32,8 +32,7 @@ object DriverView {
         fun flash(s: String) = if (blinkOn) "*** $s ***" else s
 
         val fix = (values["fixQual"] ?: 0.0) > 0
-        val raw = values["speedMph"] ?: 0.0
-        val mph = if (fix && raw >= SPEED_FLOOR_MPH) raw else 0.0
+        val mph = shownMph(values)
 
         return listOf(
             line("CAL", "calHold") { (n) -> if (n > 0) "HOLD STILL  ${n.toInt()}/8 to go" else "done" },
@@ -66,6 +65,12 @@ object DriverView {
             },
             line("ACCEL", "accelWait") { (p) -> if (p > 0) "GPS only, ${p.toInt()}% to go" else "in use" },
         )
+    }
+
+    /** Speed as the HUD shows it: 0 under the floor or without a fix. */
+    fun shownMph(values: Map<String, Double>): Double {
+        val raw = values["speedMph"] ?: 0.0
+        return if ((values["fixQual"] ?: 0.0) > 0 && raw >= SPEED_FLOOR_MPH) raw else 0.0
     }
 
     private fun signed(s: Double) = String.format(Locale.US, "%+.1f s", s)
