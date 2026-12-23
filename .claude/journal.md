@@ -12,7 +12,7 @@ the day's main result, not complete logs.
 
 ## 2026-12-23
 
-Flashed the firmware with the phone's own stream; it booted cleanly (IMU, card, GPS clock, calibration). The project owner confirmed the Android app shows live data over Bluetooth on Android 17 and 13 (Play Protect had to be paused to install on 13). The pit radio was checked after the flash: 25 of 51 channels, 9.8 Hz, no CRC failures or missed frames in 31 s. App 0.5: start screen and a landscape driving screen with a delta bar; the project owner approved it on a phone. Still to do: drive.
+Flashed the phone's own stream; the project owner confirmed the Android app live on Android 17 and 13 and approved the new dash (0.5). Telemetry then froze 1.5 s every 2 s: the HUD's bus had stopped answering. HUD writes now give up after 1 ms and retry every 5 s; the HUD was then unplugged and compiled out. Earlier dash blanks were on the Bluetooth side, cause open; app 0.7 logs each one. The GPS went silent again; reseating GND restored it, so that contact needs fixing. Still to do: drive.
 
 ## 2026-12-22
 

@@ -501,15 +501,24 @@ previous sample to the filter as if it were new. Heartbeat fields: `imuRecov`
 (refusals the retry recovered), `imuGlitch` (failure runs that cleared alone),
 `imuJump` (impossible gyro steps).
 
-### HUD freeze at boot (open, 2026-12-22)
+### HUD freezes (fixed 2026-12-23)
 
-Twice the HUD's bus (`Wire1`) stopped responding 3-4 s after a reset and every
-write timed out, freezing `loop()` for 39 s once and about 26 s the other time.
-Reboot test: 1 of 80 boots froze on the 2026-12-22 firmware, 0 of 60 on
-`d0c9e0a`. That does not tell the versions apart. Cause unknown; the cable has
-not been ruled out. `Wire` gives up on a timed-out write without releasing the
-bus, and the HUD library ignores the error, so the loop waits about 0.1 s per
-write. Not fixed.
+When the HUD's bus (`Wire1`) stopped responding, `Wire` waited about 0.1 s per
+write and the HUD library ignored the error. Seen on 2026-12-22 as `loop()`
+frozen for 26 s and 39 s just after a reset, and on 2026-12-23 as a 1.52 s
+freeze about every 2 s, long after boot, with holes in the radio, the phone and
+the log.
+
+`third_party/WiseChipHUD` is now patched: a write gives up after 1 ms without
+progress, a refused write is retried once, and after a failure all writes are
+skipped. Every 5 s the firmware clocks the bus free and restarts the display,
+then clears and redraws it over several ticks. A HUD that does not answer at
+boot is looked for in the same way. The boot log gives the state of SDA1 and
+SCL1; the heartbeat has `hud` (answering), `hudFault` and `hudRefuse`.
+
+Bench, with the HUD dead at boot (both lines low): no gap over 0.16 s on the
+radio, and the HUD came back by itself about 5 s later. Not tested: pulling a
+wire while it runs. Why the bus stops is not established; suspect the wiring.
 
 ### SD download (block protocol, not a stream)
 

@@ -65,6 +65,10 @@ fun main() {
         check("frame before schema is skipped", frames.size to s.undecoded, 0 to 1L)
     }
 
+    Rig().feed(EXAMPLE.copyOfRange(9, EXAMPLE.size), schemaText(), EXAMPLE).run {
+        check("joined mid-frame: schema still read", Triple(s.schema?.channels?.size, frames.size, text.size), Triple(42, 1, 0))
+    }
+
     val wrong = EXAMPLE.copyOf().also { it[20] = 0 }
     Rig().feed(schemaText(), wrong, EXAMPLE).run {
         check("bad CRC rejected, next frame kept", frames.size to s.crcRejects, 1 to 1L)

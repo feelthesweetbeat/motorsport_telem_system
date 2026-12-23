@@ -69,7 +69,8 @@ and the tree:
 | `third_party/ArduinoCore-sam` | `790ff2c852bf159787a9966bddee4d9f55352d15` | arduino/ArduinoCore-sam |
 | `third_party/DueTimer` | `1ac2e5da962029fbe12b8faad3808b03694b0c9f` | ivanseidel/DueTimer |
 
-`I2Cdev`, `MPU9150`, `WiseChipHUD` and `SD` are committed as plain source. `SD`
+`I2Cdev`, `MPU9150`, `WiseChipHUD` and `SD` are committed as plain source.
+`WiseChipHUD` is patched to give up on a dead bus (marked "Local change"). `SD`
 is upstream arduino-libraries/SD at `32f14bd592b4af168a5bf165cccdf63b13031d96`, patched
 for non-blocking card writes; `third_party/SD/VENDORED.md` records the patch.
 

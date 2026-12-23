@@ -160,11 +160,16 @@ Gotchas from the datasheet:
 
 > **It can go silent (2026-12-22).** From 2026-12-20 at the latest the Due got no
 > sentences and the 1PPS pulsed every 4.1 s; replugging the car's USB cured it.
-> Cause unknown. A board reset does not power-cycle the module. The sign is
+> **Most likely cause: a poor GND contact at the GPS** (2026-12-23). It was
+> silent again from a restart, its red LED very dim. Reseating the 3.3 V wire
+> changed nothing; reseating GND brought it back. Without a good ground the
+> module is probably half-powered through its signal wires. Check GND first;
+> the contact still needs a permanent fix. A board reset does not power-cycle
+> the module. The sign is
 > `date=(none)` in the heartbeat: without a fix the module still sends a date.
 > Since then the car reports 3 s of silence on COM10 and to the pit (`!GPS,0`),
-> withdraws the last fix, and the GUI shows "NO DATA". Checked offline only, not
-> yet on the car with the GPS wire pulled.
+> withdraws the last fix, and the GUI shows "NO DATA". The `!GPS,0` report and
+> the withdrawn fix were seen on the car during the 2026-12-23 fault.
 > The 1PPS started only about 20 s after the fourth satellite (seen once).
 
 > **Open items.** The module's configuration (20 Hz, 115200 baud, sentence
@@ -186,10 +191,17 @@ sweep). The log is synced to the card every 10 s.
 Card layout is `/TRACKS`, `/CONFIG`, `/LOGS`; reads fall back to the card root,
 writes never do.
 
-### Driver HUD — SparkFun Qwiic Transparent OLED, LCD-15079
+### Driver HUD — SparkFun Qwiic Transparent OLED, LCD-15079 (disconnected 2026-12-23)
+
+**Unplugged, and compiled out of the firmware** (`HUD_ENABLED` 0); the phone app
+replaces it. The rest of this section applies if it is refitted.
 
 I2C at `0x30`, on **`Wire1`** (SDA1 = pin 70, SCL1 = pin 71) — deliberately not
 the MPU's bus, for the reason above. Refreshed at 10 Hz.
+
+Its bus stopped answering on 2026-12-22 and 2026-12-23. That no longer holds up
+the car (`architecture.md`, "HUD freezes"), but the connection is suspect: check
+its 3.3 V and GND first, as both signal lines read low.
 
 ### Encoder, motor and indicators
 

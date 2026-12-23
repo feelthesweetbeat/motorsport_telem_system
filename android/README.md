@@ -73,7 +73,9 @@ connected, the demo ends.
 | PIT | the call and the limit; flashes red and says TOO FAST over the limit |
 | Bar | `deltaBest`, zero in the middle, 4 s to each side: slower fills left in red, faster fills right in green. The number keeps the true value beyond 4 s |
 
-**Details** has everything the HUD shows as text, the counters and every channel:
+**Details** has everything the HUD shows as text, the counters and every channel.
+Under the counters it lists each time the screen went blank, how long for, and
+whether the Bluetooth link was lost or stayed up:
 
 | Line | Shows | On the HUD |
 |---|---|---|

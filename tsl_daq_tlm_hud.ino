@@ -2,7 +2,12 @@
 // Developed with the help of Claude Code.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Driver HUD (WiseChip OLED on Wire1): 1 = built in, 0 = left out. Off since
+// 2026-12-23: disconnected, the phone app shows the same information.
+#define HUD_ENABLED 0
+#if HUD_ENABLED
 #include <WiseChipHUD.h>
+#endif
 #include <ctype.h>
 #include <string.h>
 #include <stdlib.h>
@@ -128,8 +133,10 @@ bool transmitState = false;
 // 20/21 - that one has a history of wedging (SDA held low after a soft reset,
 // recoverable only by a power cycle), and a second device there is a second way
 // to take the IMU down with it. The HUD answers on 0x30 and 0x31.
+#if HUD_ENABLED
 WiseChipHUD myHUD;
-bool hudReady = false;          // false if the HUD is not plugged in
+bool hudReady = false;          // set up; myHUD.fault says if it is answering
+#endif  // HUD_ENABLED
 #define HUD_ADDR_PRIMARY 0x30
 // How long the boot self-test holds every segment lit.
 // The boot segment test is no longer a fixed duration: the display stays lit
@@ -6626,6 +6633,7 @@ static void handleRefCommand(const char* line) {
 
 
 /* ----= HUD Methods =--- */
+#if HUD_ENABLED
 // Is the HUD actually plugged in, and on which bus? begin() fires a long burst
 // of I2C writes in initializeHUD231(), and this rig already has history with a
 // stalled I2C bus, so probe for the first driver IC before committing.
@@ -6635,7 +6643,38 @@ static void handleRefCommand(const char* line) {
 // every write; it is still probed for, to say so rather than "not detected".
 TwoWire* hudBus = nullptr;
 
+// Frees the HUD's bus the way i2cBusRecover() does the MPU's: up to nine clocks
+// and a STOP. True if both lines are then high. Leaves the pins as plain
+// inputs; Wire1.begin() (also in myHUD.begin()) takes them back.
+static bool hudBusFree() {
+  pinMode(PIN_WIRE1_SDA, INPUT_PULLUP);
+  pinMode(PIN_WIRE1_SCL, INPUT_PULLUP);
+  delayMicroseconds(10);
+  if (digitalRead(PIN_WIRE1_SCL) == LOW) return false;    // nothing can be clocked
+  if (digitalRead(PIN_WIRE1_SDA) == HIGH) return true;
+  pinMode(PIN_WIRE1_SCL, OUTPUT);
+  for (int i = 0; i < 9 && digitalRead(PIN_WIRE1_SDA) == LOW; i++) {
+    digitalWrite(PIN_WIRE1_SCL, LOW);
+    delayMicroseconds(5);
+    digitalWrite(PIN_WIRE1_SCL, HIGH);
+    delayMicroseconds(5);
+  }
+  // STOP: SDA low while SCL is low, then SCL up, then SDA up
+  digitalWrite(PIN_WIRE1_SCL, LOW);
+  delayMicroseconds(5);
+  pinMode(PIN_WIRE1_SDA, OUTPUT);
+  digitalWrite(PIN_WIRE1_SDA, LOW);
+  delayMicroseconds(5);
+  digitalWrite(PIN_WIRE1_SCL, HIGH);
+  delayMicroseconds(5);
+  pinMode(PIN_WIRE1_SDA, INPUT_PULLUP);
+  pinMode(PIN_WIRE1_SCL, INPUT_PULLUP);
+  delayMicroseconds(10);
+  return digitalRead(PIN_WIRE1_SDA) == HIGH && digitalRead(PIN_WIRE1_SCL) == HIGH;
+}
+
 static bool hudProbe() {
+  hudBusFree();
   Wire1.begin();
   Wire1.beginTransmission(HUD_ADDR_PRIMARY);
   if (Wire1.endTransmission() == 0) {
@@ -6833,9 +6872,11 @@ static void hudBlankRadarDigits() {
 //  * It doubles as the segment self-test it replaced. Everything is lit for at
 //    least HUD_CAL_MIN_MS, so a dead segment or a half-seated ribbon still
 //    shows up at boot, and the driver is looking at the display anyway.
+#endif  // HUD_ENABLED
 #define HUD_CAL_MIN_MS   2000    // never a flash, even if the bias lands early
 #define HUD_CAL_MAX_MS  30000    // moving at boot: give up and show real data
 
+#if HUD_ENABLED
 static bool     hudCalActive = false;
 static uint32_t hudCalStartMs = 0;
 static uint8_t  hudCalRingShown = 0xFF;
@@ -6913,6 +6954,8 @@ static int8_t hudDeltaIndex(float delta) {
   return (delta < 0.0f) ? (int8_t)band : (int8_t)(8 - band);
 }
 
+#endif  // HUD_ENABLED
+
 /* ---- the conditions behind the glass, shared with the phone channels ---- */
 
 // Has the car driven off instead of holding still for the calibration?
@@ -6982,8 +7025,74 @@ static bool deltaIsLive() {
          && trackId != TRACK_NONE && lapStartMs != 0 && bestHere();
 }
 
+#if HUD_ENABLED
+// What the glass shows now, so only changes are written. The seeds mean
+// "unknown" and force a write.
+static uint8_t  flagShown, callShown, radarShown, radarDistShown, speedShown;
+static int16_t  lapShown;              // the compass digits; -1 = blank
+static int8_t   hudDopplerShown, hudLettersShown, ringShown;
+static uint32_t lapTimeShown;
+static uint16_t lapNumShown;
+
+static void hudForget() {
+  flagShown = callShown = radarShown = radarDistShown = speedShown = 0xFF;
+  lapShown = -2;
+  hudDopplerShown = hudLettersShown = -1;
+  ringShown = -2;
+  lapTimeShown = 0xFFFFFFFF;
+  lapNumShown = 0xFFFF;
+}
+
+/* ---- a HUD that stops answering ------------------------------------------
+ * The library gives up on a write after 1 ms and then skips the rest
+ * (myHUD.fault), so a loose wire cannot hold up loop(). Every HUD_RETRY_MS the
+ * bus is freed and the display started again; it is then cleared a few icons
+ * per tick and every field redrawn.
+ */
+#define HUD_RETRY_MS   5000
+#define HUD_TICK_US    8000    // start no more writes after this long in a tick
+#define HUD_ICONS      231
+static uint16_t hudClearNext = HUD_ICONS;    // next icon to clear; HUD_ICONS = none
+
+// True when the display can be written on this tick.
+static bool hudAnswering() {
+  static bool told = false;
+  static uint32_t triedMs = 0;
+  const uint32_t t0 = micros();
+  if (myHUD.fault) {
+    if (!told) {
+      told = true;
+      triedMs = millis();
+      // Both lines idle high; one that stays at 0 is held low or not connected
+      Serial.print(F("HUD: not answering, check its wiring - SDA1="));
+      Serial.print(digitalRead(PIN_WIRE1_SDA));
+      Serial.print(F(" SCL1="));
+      Serial.print(digitalRead(PIN_WIRE1_SCL));
+      Serial.println(F(" - trying again every 5 s"));
+    }
+    if (millis() - triedMs < HUD_RETRY_MS) return false;
+    triedMs = millis();
+    if (!hudBusFree()) return false;
+    myHUD.begin(*hudBus);                    // clears the fault, about 15 ms
+    if (myHUD.fault) return false;
+    told = false;
+    hudCalActive = false;                    // show data, not the hold-still pattern
+    hudClearNext = 0;
+    hudForget();
+    Serial.println(F("HUD: answering again"));
+    return false;
+  }
+  if (hudClearNext >= HUD_ICONS) return true;
+  while (hudClearNext < HUD_ICONS && micros() - t0 < HUD_TICK_US)
+    myHUD.AdjustIconLevel(hudClearNext++, 0);
+  return false;
+}
+
 static void updateHud() {
-  if (!hudReady) return;
+  if (!hudReady || !hudAnswering()) return;
+  const uint32_t hudT0 = micros();
+  // Whatever has not been drawn when the time is up is drawn on the next tick
+  #define HUD_TIME_UP() (micros() - hudT0 >= HUD_TICK_US)
 
   if (hudCalActive) {
     const uint32_t held = millis() - hudCalStartMs;
@@ -7021,10 +7130,6 @@ static void updateHud() {
             ? F("HUD: moving - gyro bias cal abandoned, showing data")
             : F("HUD: no 5 s still window within 30 s - showing data")));
   }
-
-  static uint8_t flagShown = 0xFF;      // 0xFF = unknown, force a first write
-  static uint8_t callShown = 0xFF;
-  static uint8_t radarShown = 0xFF;
 
   const bool blink = ((millis() / 250UL) % 2UL) == 0UL;   // 250ms on/off = 2Hz
 
@@ -7065,7 +7170,6 @@ static void updateHud() {
   // The distance units stay BLANK (0): the only other option this display
   // offers is "m", and labelling a speed in metres would be worse than no
   // label.
-  static uint8_t radarDistShown = 0xFF;
   uint8_t radarWanted = 0;
   // Defaults to 0, NOT to radarDistShown. Seeding it from the last written
   // value meant the digits were never rewritten when the pit call was
@@ -7092,12 +7196,10 @@ static void updateHud() {
     radarShown = radarWanted;
   }
 
+  if (HUD_TIME_UP()) return;
   // Speed in mph on the speedometer segments, and the lap number on the compass
   // heading segments. Both fields cap at 199 (S1_2_3_Limit / S15_16_17_Limit),
   // which is plenty for mph and wraps the lap count at 200.
-  static uint8_t speedShown = 0xFF;
-  static int16_t lapShown = -2;        // -2 = unwritten, -1 = blank
-
   // Gated on gpsFixQual, which it was NOT before - and that is why the
   // speedometer flickered with no lock. gpsSpeedKnots is only overwritten when
   // a sentence carries a speed field, so with no fix it holds either the last
@@ -7116,6 +7218,7 @@ static void updateHud() {
     speedShown = speedWanted;
   }
 
+  if (HUD_TIME_UP()) return;
   // Last lap time in the destination distance field, from the fused solution -
   // see lapEngine(). This replaced the gyro percent-of-full-scale readout that
   // supported the turntable calibration; that figure is still on the radio as
@@ -7145,8 +7248,6 @@ static void updateHud() {
   // covered by a progress number. The countdown only borrows the field while
   // it would otherwise be blank, which is before lap 1 and nowhere else.
   const bool showCountdown = (!hudAccelFused && lapTimeMs == 0);
-  static int8_t   hudDopplerShown = -1;        // -1 = nothing written yet
-  static uint32_t lapTimeShown = 0xFFFFFFFF;
   if (showCountdown) {
     const int togo = accelTogo;
     if ((int8_t)togo != hudDopplerShown) {
@@ -7161,13 +7262,13 @@ static void updateHud() {
     hudDopplerShown = -1;
   }
 
+  if (HUD_TIME_UP()) return;
   // THE LETTERS ARE THE STATUS, independently of what the digits carry. k, m
   // and h together are the only annunciator on this glass that is otherwise
   // permanently dark, so they are free to mean something: lit = the filter is
   // running on Doppler alone, dark = the accelerometer is in. Keeping them
   // separate from the digits is what lets a driver read their lap time and
   // still know the accelerometer has not arrived yet.
-  static int8_t hudLettersShown = -1;
   const int8_t lettersWant = hudAccelFused ? 0 : 1;
   if (lettersWant != hudLettersShown) {
     const uint8_t lvl = lettersWant ? HUD_DIGIT_LEVEL : 0;
@@ -7177,11 +7278,11 @@ static void updateHud() {
     hudLettersShown = lettersWant;
   }
 
+  if (HUD_TIME_UP()) return;
   // Delta to best on the compass, falling back to the lap count before there
   // is a reference to compare against. The DARK RING is what distinguishes
   // them: a lit segment always means the number is a delta, so the two can
   // never be confused for one another.
-  static int8_t ringShown = -2;                  // -2 = nothing written yet
   const bool deltaLive = deltaIsLive();
   int8_t ringWanted = -1;                        // -1 = ring dark
   int16_t headWanted = -1;                       // -1 = field blank
@@ -7206,6 +7307,7 @@ static void updateHud() {
     lapShown = headWanted;
   }
 
+  if (HUD_TIME_UP()) return;
   // Lap number, in the turn-distance digits beneath the direction arrows.
   //
   // It needs a field of its own. The compass heading above shows it only when
@@ -7218,7 +7320,6 @@ static void updateHud() {
   // their own leaves the arrows dark. Mode 1 suppresses leading zeros, so lap
   // 7 reads "7" and not "007", and the units are blanked because a lap number
   // is not a distance.
-  static uint16_t lapNumShown = 0xFFFF;         // 0xFFFF = nothing written yet
   const uint16_t lapNumWanted = (uint16_t)(lapCount % 1000);   // field max 999
   if (lapNumWanted != lapNumShown) {
     myHUD.setTurnDistance(lapNumWanted, 1);
@@ -7292,15 +7393,16 @@ static void hudSelfTest() {
   // Hand over to updateHud(), which keeps this lit until the gyro bias has
   // been measured and then clears it.
   //
-  // No cache to invalidate: updateHud() keeps its "what is currently shown"
-  // state in static locals seeded to 0xFF, and this runs at boot before that
-  // function has executed once, so the first real update still writes every
-  // field rather than deciding nothing has changed since this.
+  // The glass no longer matches what updateHud() last drew: make its first
+  // real update write every field.
+  hudForget();
   hudCalActive = true;
   hudCalStartMs = millis();
   hudCalRingShown = 8;               // compassCircle(9) above lit all eight
   Serial.println(F("HUD: all segments lit - hold still for the gyro bias cal"));
 }
+
+#endif  // HUD_ENABLED
 
 /* ----= Original HUD demo, kept for the icon reference =----
 void updateHudDemo(){
@@ -7416,6 +7518,10 @@ void handleSketchCommand(const char* line) {
   // which segment is north can be read off the glass rather than assumed. See
   // HUD_RING_CW.
   if (strncasecmp(line, "RING", 4) == 0) {
+#if !HUD_ENABLED
+    // Still answered here: left to fall through, its R would be a red flag
+    Serial1.println(F("!RING,no HUD in this build"));
+#else
     Serial1.println(F("!RING,sweeping CC1..CC8, one per second"));
     for (uint8_t n = 1; n <= 8; n++) {
       for (uint8_t k = 1; k <= 8; k++) hudCC(k, k == n);
@@ -7425,6 +7531,7 @@ void handleSketchCommand(const char* line) {
       delay(1000);
     }
     for (uint8_t k = 1; k <= 8; k++) hudCC(k, false);
+#endif  // HUD_ENABLED
     Serial1.println(F("!RING,done"));
     return;
   }
@@ -7905,6 +8012,7 @@ void setup() {
   mpu.reset();
   delay(100);
 
+#if HUD_ENABLED
   // Driver HUD on Wire1 (70/71). Optional: if it isn't plugged in we say so and
   // carry on, rather than letting initializeHUD231() hammer a bus with nothing
   // on it during boot.
@@ -7918,7 +8026,13 @@ void setup() {
     Serial.println(F("HUD self-test done"));
   } else {
     Serial.println(F("No HUD on Wire1 (0x30) - continuing without it"));
+    // Keep looking: updateHud() retries a HUD in fault, which costs next to
+    // nothing with none fitted, and a wire pushed home brings it back.
+    hudBus = &Wire1;
+    myHUD.fault = true;
+    hudReady = true;
   }
+#endif  // HUD_ENABLED
 
   // Initialize SD card logging; if the card is missing or init fails, keep
   // running without it (telemetry over radio shouldn't depend on the card).
@@ -8063,8 +8177,10 @@ void setup() {
   gpsRxDropped = 0;
   gpsLastOkMs = millis();     // silence counts from here
 
+#if HUD_ENABLED
   Timer4.attachInterrupt(freqFlag_hud);
   Timer4.start(HUD_LOOP_PERIOD); // microseconds
+#endif  // HUD_ENABLED
 
   // Set desired Full Scale Ranges. On the raw path these are already set
   // above, from IMU_GYRO_FS / IMU_ACCEL_FS, and must NOT be overwritten with
@@ -8783,8 +8899,14 @@ void loop() {
     Serial.print(raceFlag);
     Serial.print(F(" pit="));
     Serial.print(pitRequested ? 1 : 0);
+#if HUD_ENABLED
     Serial.print(F(" hud="));
-    Serial.print(hudReady ? 1 : 0);
+    Serial.print(hudReady && !myHUD.fault ? 1 : 0);
+    Serial.print(F(" hudFault="));
+    Serial.print(myHUD.faults);
+    Serial.print(F(" hudRefuse="));
+    Serial.print(myHUD.refusals);
+#endif  // HUD_ENABLED
     Serial.print(F(" lap="));
     Serial.print(lapCount);
     Serial.print(F(" lapMs="));
@@ -8855,8 +8977,10 @@ void loop() {
   }
 
   // Start HUD Loop Frequency
+#if HUD_ENABLED
   if (execute_hud) {
     execute_hud = false;
     STALL_T("hud", updateHud());
   }
+#endif  // HUD_ENABLED
 }

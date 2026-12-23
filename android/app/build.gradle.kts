@@ -12,8 +12,8 @@ android {
         applicationId = "org.tslmotorsport.btDash"   // permanent: a new id is a new app
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.7"
     }
     lint { abortOnError = true }
 }

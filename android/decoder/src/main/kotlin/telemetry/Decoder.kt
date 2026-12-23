@@ -178,7 +178,8 @@ class TelemetryStream(
     }
 
     private fun schemaLine(line: String): Boolean {
-        if (line.startsWith("!SCHEMA")) {
+        // Joining mid-frame leaves the frame's tail in front of the first line.
+        if (line.contains("!SCHEMA,")) {
             pending = ArrayList()
             pendingCount = line.substringAfter(',', "").toIntOrNull()
             pendingMask = null

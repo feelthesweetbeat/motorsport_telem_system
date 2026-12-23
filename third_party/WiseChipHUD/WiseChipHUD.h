@@ -23,6 +23,13 @@ class WiseChipHUD
 
   void begin(TwoWire &wirePort = Wire); //If user doesn't specify then Wire will be used
 
+  // Local change (tsl_daq): every write goes through send(), which gives up
+  // after 1 ms instead of Wire's 0.1 s. After a failure `fault` is set and all
+  // writes are skipped until begin() is called again. Wire1 (TWI0) only.
+  bool fault;
+  uint32_t faults;     // times `fault` was set
+  uint32_t refusals;   // writes refused (NACK) once, then retried
+
   void AdjustIconLevel(uint16_t IconNo, uint16_t IconLevel);
   	void D01(uint8_t Action);
 	void CC1(uint8_t Action);
@@ -101,6 +108,7 @@ class WiseChipHUD
 	
 
  private:
+  void send(uint8_t addr, const uint8_t *data, uint16_t len);
   TwoWire *_i2cPort; //The generic connection to user's chosen I2C hardware
   
     uint16_t S1_2_3;

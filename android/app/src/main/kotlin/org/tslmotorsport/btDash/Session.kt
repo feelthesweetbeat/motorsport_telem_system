@@ -13,6 +13,9 @@ import telemetry.Frame
 import telemetry.Schema
 import telemetry.TelemetryStream
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 enum class Link { DEMO, CONNECTING, CONNECTED, RETRYING }
@@ -22,6 +25,16 @@ class Snapshot(
     val link: Link, val schema: Schema?, val frame: Frame?, val frameAt: Long,
     val frames: Long, val crcRejects: Long, val missed: Long, val lastText: String,
 )
+
+/** Every time the screen went blank and came back, newest first. Kept until the app is closed. */
+object Dropouts {
+    @Volatile var log: List<String> = emptyList(); private set
+
+    fun add(line: String) {
+        val at = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        log = (listOf("$at $line") + log).take(50)
+    }
+}
 
 /** A source of telemetry, decoded on its own thread until [stop]. */
 abstract class Session(name: String, private var link: Link) {
@@ -33,10 +46,30 @@ abstract class Session(name: String, private var link: Link) {
     private var lastText = ""
     private var schema: Schema? = null         // kept over a dropout, for the greyed-out table
     protected val stream = TelemetryStream(
-        onFrame = { frame = it; frameAt = SystemClock.elapsedRealtime() },
+        onFrame = ::onFrame,
         onText = { lastText = it },
         onSchema = { schema = it },
     )
+    /** Why the link was lost, until frames are back. */
+    protected var lostBecause: String? = null
+    private var bytesSinceFrame = 0L
+
+    private fun onFrame(f: Frame) {
+        val now = SystemClock.elapsedRealtime()
+        val before = frame
+        if (before != null && now - frameAt > STALE_MS) {
+            // A small step of the car's clock over a long gap means the data was
+            // held up on the way; an equal one means it was never sent or was lost.
+            Dropouts.add(String.format(Locale.US, "%.1f s, %s; car clock %+.1f s, %d bytes",
+                (now - frameAt) / 1000.0, lostBecause?.let { "link lost: $it" } ?: "link stayed up",
+                (f.uptimeMs - before.uptimeMs) / 1000.0, bytesSinceFrame))
+        }
+        lostBecause = null
+        bytesSinceFrame = 0
+        frame = f
+        frameAt = now
+    }
+
     private val thread = Thread({
         try { run() } catch (_: InterruptedException) { /* stop() */ }
     }, name)
@@ -51,6 +84,7 @@ abstract class Session(name: String, private var link: Link) {
     }
 
     protected fun feed(bytes: ByteArray, n: Int = bytes.size) {
+        bytesSinceFrame += n
         stream.feed(bytes, n)
         publish()
     }
@@ -63,6 +97,11 @@ abstract class Session(name: String, private var link: Link) {
     private fun publish() {
         latest = Snapshot(link, schema, frame, frameAt, stream.frames,
             stream.crcRejects, stream.missed, lastText)
+    }
+
+    companion object {
+        /** No frame for this long and the display goes blank. */
+        const val STALE_MS = 1000L
     }
 }
 
@@ -97,7 +136,8 @@ class BluetoothSession(private val device: BluetoothDevice) : Session("bluetooth
                     setLink(Link.CONNECTED)
                     receive(s)
                 }
-            } catch (_: IOException) {
+            } catch (e: IOException) {
+                if (lostBecause == null) lostBecause = e.message ?: "closed"
                 // out of range, relay off, or stop() closed the socket
             } catch (_: SecurityException) {
                 // permission withdrawn while running
@@ -119,7 +159,7 @@ class BluetoothSession(private val device: BluetoothDevice) : Session("bluetooth
         var misfits = stream.schemaRejects
         while (!stopped) {
             val n = s.inputStream.read(buf)
-            if (n < 0) return
+            if (n < 0) { lostBecause = "closed by the relay"; return }
             feed(buf, n)
             // Sending the list stalls the car's loop for about 0.2 s, so ask again
             // only while it is missing, or if frames stop fitting it.

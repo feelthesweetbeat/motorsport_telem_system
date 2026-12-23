@@ -11,6 +11,9 @@
 
 WiseChipHUD::WiseChipHUD()
 {
+  fault = false;
+  faults = 0;
+  refusals = 0;
   // Constructor
 }
 
@@ -20,6 +23,7 @@ void WiseChipHUD::begin(TwoWire &wirePort)
   _i2cPort = &wirePort; //Grab which port the user wants us to use
   
   _i2cPort->begin();
+  fault = false;
   
   initializeHUD231();
 }
@@ -2291,46 +2295,82 @@ void WiseChipHUD::initializeHUD231(void)
 
 //---------------------------------I2C FUNCTIONS-----------------------------------//
 
+// Local change (tsl_daq): Wire waits about 0.1 s for each write on a bus that
+// has stopped responding, and this library ignored the error, so one display
+// update froze the car's main loop for 1.5 s. These do the same transfer as
+// TwoWire::endTransmission() with a short limit, and stop at the first failure.
+#define HUD_WAIT_US  1000    // a byte takes 90 us at 100 kHz
+#define HUD_MAX_LEN  32      // as Wire: anything longer is cut to its buffer
+
+enum { HUD_OK, HUD_REFUSED, HUD_TIMEOUT };
+
+static uint8_t hudWait(uint32_t bit)
+{
+  const uint32_t t = micros();
+  for (;;)
+  {
+    const bool late = micros() - t > HUD_WAIT_US;   // before the read, so an
+    const uint32_t sr = TWI_GetStatus(WIRE1_INTERFACE);  // interrupt can't fake it
+    if (sr & TWI_SR_NACK) return HUD_REFUSED;
+    if (sr & bit) return HUD_OK;
+    if (late) return HUD_TIMEOUT;
+  }
+}
+
+static uint8_t hudSendOnce(uint8_t addr, const uint8_t *data, uint16_t len)
+{
+  TWI_StartWrite(WIRE1_INTERFACE, addr, 0, 0, data[0]);
+  uint8_t rc = hudWait(TWI_SR_TXRDY);
+  for (uint16_t i = 1; rc == HUD_OK && i < len; i++)
+  {
+    TWI_WriteByte(WIRE1_INTERFACE, data[i]);
+    rc = hudWait(TWI_SR_TXRDY);
+  }
+  if (rc == HUD_OK)
+  {
+    TWI_Stop(WIRE1_INTERFACE);
+    rc = hudWait(TWI_SR_TXCOMP);
+  }
+  // The controller sends the STOP itself after a refusal; let it finish
+  if (rc == HUD_REFUSED && hudWait(TWI_SR_TXCOMP) == HUD_TIMEOUT) rc = HUD_TIMEOUT;
+  return rc;
+}
+
+void WiseChipHUD::send(uint8_t addr, const uint8_t *data, uint16_t len)
+{
+  if (fault || len == 0) return;
+  if (len > HUD_MAX_LEN) len = HUD_MAX_LEN;
+  uint8_t rc = hudSendOnce(addr, data, len);
+  if (rc == HUD_REFUSED)
+  {
+    refusals++;
+    rc = hudSendOnce(addr, data, len);
+  }
+  if (rc != HUD_OK)
+  {
+    fault = true;
+    faults++;
+  }
+}
+
 void WiseChipHUD::IIC_Write_Command1(uint8_t IIC_Addr, uint16_t DataLen, uint8_t *DataPtr)
 {
-  uint16_t Cnt;
-
-  _i2cPort->beginTransmission(IIC_Addr);
-  for (Cnt = 0; Cnt < DataLen; Cnt++)
-  {
-    _i2cPort->write(DataPtr[Cnt]);
-  }
-  _i2cPort->endTransmission();
+  send(IIC_Addr, DataPtr, DataLen);
 }
 
 void WiseChipHUD::IIC_Write_Data1(uint8_t IIC_Addr , uint16_t DataLen, uint8_t *DataPtr)
 {
-  uint16_t Cnt;
-
-  _i2cPort->beginTransmission(IIC_Addr);
-  _i2cPort->write(0x0C);
-
-  for (Cnt = 0; Cnt < DataLen; Cnt++)
-  {
-    _i2cPort->write(DataPtr[Cnt]);
-  }
-  _i2cPort->endTransmission();
+  IIC_Write_Data2(IIC_Addr, DataLen, DataPtr);
 }
 
 void WiseChipHUD::IIC_Write_Data2(uint8_t IIC_Addr , uint16_t DataLen, const uint8_t *DataPtr)
 {
-  uint16_t Cnt;
-  uint8_t   tmp;
+  uint8_t buf[HUD_MAX_LEN];
+  uint16_t n = 0;
 
-  _i2cPort->beginTransmission(IIC_Addr);
-  _i2cPort->write(0x0C);
-
-  for (Cnt = 0; Cnt < DataLen; Cnt++)
-  {
-    tmp = DataPtr[Cnt];
-    _i2cPort->write(tmp);
-  }
-  _i2cPort->endTransmission();
+  buf[n++] = 0x0C;
+  for (uint16_t Cnt = 0; Cnt < DataLen && n < HUD_MAX_LEN; Cnt++) buf[n++] = DataPtr[Cnt];
+  send(IIC_Addr, buf, n);
 }
 
 //---------------------------------CLEAR DISPLAY-----------------------------------//

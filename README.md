@@ -2,7 +2,7 @@
 
 Telemetry, lap timing and state estimation for a track car. An Arduino Due logs
 and transmits 40 Hz data over a radio link to a PyQt ground station, times laps
-against a stored centreline, and drives a transparent-OLED driver HUD.
+against a stored centreline, and feeds a phone dash over Bluetooth.
 
 ## Documentation
 

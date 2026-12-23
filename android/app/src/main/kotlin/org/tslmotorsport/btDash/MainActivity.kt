@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     private lateinit var message: TextView
     private lateinit var list: ListView
     private val rows = Rows()
+    private val version by lazy { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" }
 
     private var session: Session? = null
     private var deviceName = ""
@@ -105,7 +106,7 @@ class MainActivity : Activity() {
         }
         val left = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            listOf(status, driver, counters, message).forEach { addView(it) }
+            listOf(status, counters, message, driver).forEach { addView(it) }
         }
         details = LinearLayout(this).apply {
             addView(ScrollView(context).apply { addView(left) }, LinearLayout.LayoutParams(0, match, 1f))
@@ -255,7 +256,7 @@ class MainActivity : Activity() {
         val age = if (s.frame == null) null else (now - s.frameAt) / 1000.0
 
         shown = s
-        stale = age == null || age > 1.0
+        stale = age == null || age > Session.STALE_MS / 1000.0
         val schema = s.schema?.let { "${it.channels.size} channels, ${it.radioCount} on the radio" } ?: "no channel list yet"
         status.text = when {
             s.link == Link.DEMO -> getString(R.string.demo_running)
@@ -267,7 +268,8 @@ class MainActivity : Activity() {
         showDriver(s)
         counters.text = String.format(Locale.US, "%s\n%.1f Hz  age %s  crc %d  missed %d",
             schema, hz, age?.let { String.format(Locale.US, "%.1f s", it) } ?: "-", s.crcRejects, s.missed)
-        message.text = s.lastText
+        val drops = Dropouts.log
+        message.text = (listOf(getString(R.string.dropouts, version, drops.size)) + drops.take(8)).joinToString("\n")
         rows.notifyDataSetChanged()
     }
 

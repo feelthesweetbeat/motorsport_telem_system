@@ -10,6 +10,28 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## The HUD is disconnected and compiled out; the phone replaces it
+
+**2026-12-23 · Status: implemented, flashed; not yet driven**
+
+The project owner unplugged the HUD after its bus faults and asked for it to be
+defined out. `HUD_ENABLED` is 0 at the top of `tsl_daq_tlm_hud.ino`: no HUD
+code, `Wire1` or 10 Hz timer runs. The source and the patched library stay, so
+setting it to 1 brings the HUD back. The conditions the phone shares with the
+HUD (calibration, accelerometer wait, delta valid) stay in. `RING` still
+answers, because falling through it would be read as `R`, the red flag.
+
+## A HUD fault never blocks the loop; the HUD library is patched
+
+**2026-12-23 · Status: implemented, flashed, bench-tested; not yet driven**
+
+A HUD that stopped answering froze `loop()` for 1.5 s at a time, stopping the
+radio, the phone and the log. The project owner asked for a permanent fix. Its
+writes now give up after 1 ms, stop at the first failure, and the display is
+retried every 5 s. The vendored library drives the TWI registers itself,
+because `Wire`'s timeout is fixed inside a submodule. Details in
+`architecture.md`, "HUD freezes".
+
 ## The phone gets its own stream, not a copy of the radio's
 
 **2026-12-22 · Status: flashed, works on the bench (2026-12-23); not yet driven**
@@ -167,7 +189,8 @@ after a bench sweep: see "SD card SPI clock is 12 MHz" above.)
 
 ## Phone display will replace the HUD — direction set, code not removed
 
-**2026-12-09 · Status: intended, not executed**
+**2026-12-09 · Status: executed 2026-12-23 as a compile-time switch; see "The HUD is
+disconnected and compiled out"**
 
 The driver HUD (SparkFun Qwiic Transparent OLED on `Wire1`) is to be replaced
 eventually by a phone showing the live telemetry over Bluetooth. Nothing has
