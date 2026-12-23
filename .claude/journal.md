@@ -12,7 +12,7 @@ the day's main result, not complete logs.
 
 ## 2026-12-22
 
-Removed the SD stalls: the log syncs every 10 s, one card write per loop pass; free space is found at startup; backfill starts never wait for the card. Soaked 2.6 h. The GPS had been silent since 2026-12-20; a USB replug revived it, cause unknown, and the car and GUI now report it. GPS bytes are collected by interrupt, so the heartbeat no longer costs sentences. With a fix, card backfill is about 50 frames/s, not 92. Not fixed: the HUD can freeze the loop just after boot (39 s once, 1 in 140 on test).
+Removed the SD stalls: the log syncs every 10 s, one write per loop pass; free space is found at startup; backfill starts never wait for the card. Soaked 2.6 h. The GPS had been silent since 2026-12-20; a USB replug revived it, cause unknown, and the car and GUI now report it. GPS bytes are collected by interrupt, so the heartbeat no longer costs sentences. With a fix, card backfill is ~50 frames/s. Not fixed: the HUD can freeze the loop just after boot (39 s once, 1 in 140 on test). Android: toolchain installed; Kotlin decoder matches Python.
 
 ## 2026-12-21
 

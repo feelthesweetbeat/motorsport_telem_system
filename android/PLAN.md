@@ -1,5 +1,9 @@
 # Plan: bare-bones Android telemetry viewer
 
+**Status 2026-12-22:** phase 1 done; phase 2 built, not yet run on a phone; see
+[README.md](README.md). The relay passed a one-hour soak on 2026-12-20. The
+rest of this file is the plan as first written.
+
 Written 2026-12-20. Nothing here is built yet. This is a plan only: no Bluetooth
 test has been run for it, and none should be until the ESP32 relay's longevity
 test is finished.

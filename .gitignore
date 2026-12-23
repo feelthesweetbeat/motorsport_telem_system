@@ -115,3 +115,16 @@ $RECYCLE.BIN/
 /gui/reference_laps/testbed*
 /gui/tracks/sd/TESTB*
 /gui/tiles/testbed*
+
+# ---- Android viewer ----------------------------------------------------------
+# android/toolchain is a junction to the shared JDK, Gradle and SDK (1.9 GB);
+# android/README.md has the versions. The rest is build output, machine-local
+# settings and signing keys.
+/android/toolchain
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/*/build/
+local.properties
+*.keystore
+*.jks

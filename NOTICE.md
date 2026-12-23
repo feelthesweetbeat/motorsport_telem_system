@@ -26,7 +26,8 @@ commit it was built from, plus `toolchain.md` for how it was built.
 
 ## Third-party components
 
-All versions are pinned in [toolchain.md](toolchain.md).
+All versions are pinned in [toolchain.md](toolchain.md), or for the Android
+viewer in [android/README.md](android/README.md).
 
 | Component | Licence | In this repo as | Used by |
 |---|---|---|---|
@@ -40,6 +41,7 @@ All versions are pinned in [toolchain.md](toolchain.md).
 | pyqtgraph | MIT | pip, not vendored | GUI |
 | numpy | BSD-3-Clause (and others) | pip, not vendored | GUI |
 | pyserial | BSD | pip, not vendored | GUI |
+| Kotlin standard library | Apache-2.0 | fetched by Gradle, not vendored | Android viewer |
 
 Each library keeps its own licence and copyright notice; none of them is
 relicensed by this file. The submodules carry their own `LICENSE` files where
