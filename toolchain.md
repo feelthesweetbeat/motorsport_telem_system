@@ -51,6 +51,15 @@ extracting, `cmake.exe --version` should print 4.4.3 and
 files may be deleted after extraction; the empty `toolchain/arm-gnu-toolchain/`
 directory is an unused leftover.
 
+The tools may also live outside the project, linked in as `toolchain\` (the
+build only accepts a cmake under that path). From the repo root:
+
+```powershell
+New-Item -ItemType Junction -Path toolchain -Target <folder holding the four tools>
+```
+
+Checked 2026-12-22: a build through a junction is byte-identical.
+
 The vendored libraries are separate: clone with `git clone --recurse-submodules`
 (or `git submodule update --init`). Pinned commits, as recorded in `.gitmodules`
 and the tree:

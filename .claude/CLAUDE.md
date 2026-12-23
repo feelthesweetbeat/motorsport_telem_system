@@ -48,8 +48,8 @@ Build
 - Configure only with the cmake under `toolchain/`; use `.\build.ps1`, never a
   bare `cmake` from PATH. Use the pinned Python 3.11 by full path, not whatever
   `python` resolves to.
-- `Z:` is a network share: recursive operations are slow, and large toolchains
-  stay out of the tree's scanned paths.
+- `toolchain/` may be a folder junction to tools shared with other projects:
+  never delete through it recursively, that deletes the real tools.
 - Do not rebuild the GUI executable (`gui/build_exe.ps1`) unless asked.
 
 Data and privacy
