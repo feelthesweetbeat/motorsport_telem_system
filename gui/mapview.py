@@ -591,7 +591,14 @@ class MapView(QtWidgets.QWidget):
         self.fused_marker.setVisible(fused)
 
     def frame_track(self):
-        """Zoom to fit the track, with a little margin. Triggers a tile load.
+        """Zoom to fit the driven path, with a little margin."""
+        if self._track_xy is None:
+            return
+        xs, ys = self._track_xy
+        self.frame_extent(xs.min(), xs.max(), ys.min(), ys.max())
+
+    def frame_extent(self, xmin, xmax, ymin, ymax):
+        """Zoom to fit a box in Mercator metres. Triggers a tile load.
 
         The view is aspect-locked, so the two axes cannot be ranged
         independently - asking for a 1327 m wide lap in a portrait-shaped pane
@@ -600,13 +607,10 @@ class MapView(QtWidgets.QWidget):
         single metres-per-pixel that fits BOTH extents in the pane we actually
         have, and derive each half-span from it.
         """
-        if self._track_xy is None:
-            return
-        xs, ys = self._track_xy
-        cx = (xs.max() + xs.min()) / 2.0
-        cy = (ys.max() + ys.min()) / 2.0
-        need_x = (xs.max() - xs.min()) * 1.15 + 100.0
-        need_y = (ys.max() - ys.min()) * 1.15 + 100.0
+        cx = (xmax + xmin) / 2.0
+        cy = (ymax + ymin) / 2.0
+        need_x = (xmax - xmin) * 1.15 + 100.0
+        need_y = (ymax - ymin) * 1.15 + 100.0
         w_px = max(1, self.widget.width())
         h_px = max(1, self.widget.height())
         scale = max(need_x / w_px, need_y / h_px)      # metres per pixel

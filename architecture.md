@@ -11,7 +11,7 @@ Every performance figure here is **measured on this hardware**, not a datasheet
 value, unless marked otherwise. Where a datasheet and a measurement disagree,
 the measurement is recorded and the datasheet value is noted as wrong.
 
-Last updated 2026-12-22.
+Last updated 2026-12-24.
 
 ---
 
@@ -47,6 +47,231 @@ Last updated 2026-12-22.
 
 Both radio ends use an **L-com RE905U-TM, 5 dBi omni, vertical** — car roof
 (magnetic mount) and pit.
+
+### Algorithms: how they connect
+
+Read from the code on 2026-12-24. Solid arrows carry data on every sample or
+fix; dotted arrows carry calibration, maps, references or requests, now and
+then. The labels C1, P1 and so on match the lists below. The mechanism of each
+one is in `estimator.md`.
+
+**On the car** (`tsl_daq_tlm_hud.ino`)
+
+```mermaid
+flowchart TD
+  GPS([GPS receiver]) --> C1[C1 GPS parsing]
+  IMU([MPU-9150]) --> C2[C2 IMU reading]
+
+  C2 --> C4[C4 Still-window calibration]
+  C2 --> C5[C5 Mount direction]
+  C2 --> C6[C6 Position and speed filter, 6 states]
+  C1 --> C4
+  C1 --> C5
+  C1 --> C6
+  C1 --> C7[C7 Stop detector]
+  C1 --> C3[C3 GPS-disciplined clock]
+  C2 -- "sample time" --> C3
+  C1 --> C8[C8 Altitude filter]
+
+  C4 -. "gyro bias, up" .-> C5
+  C4 -. "gyro bias, accel offset" .-> C6
+  C5 -. "forward, left, up" .-> C6
+  C7 -- "speed is zero" --> C6
+
+  C6 --> C9[C9 Fused channels]
+  C8 --> C9
+  C2 --> C9
+
+  C1 --> C10[C10 Venue selection]
+  C10 <-. "map out, venue back" .-> C11[C11 Lap engine]
+  C10 -. "sector boundaries" .-> C12[C12 Sectors]
+  C1 --> C11
+  C6 -- "position, speed" --> C11
+  C11 -.-> C6
+  C11 -- "lap distance, time" --> C12
+  C11 -- "lap distance, time" --> C13[C13 Predictive delta and best lap]
+
+  C3 --> C14[C14 Telemetry, logging and backfill]
+  C9 --> C14
+  C11 --> C14
+  C13 --> C14
+  C14 --> OUT([Radio to the pit, Bluetooth to the phone, SD log])
+```
+
+**Off the car** (`gui/` and the Android app)
+
+```mermaid
+flowchart TD
+  RADIO([Radio]) --> P1[P1 Decoding and gap detection]
+  BT([Bluetooth]) --> A1[A1 Phone dash]
+  LOG([SD log]) --> P3[P3 Outlier filters]
+  LOG --> P4[P4 Startup calibration]
+  LOG --> P5[P5 Drive calibration]
+  LOG --> P6[P6 24-state estimator]
+  LOG --> P7[P7 Copy of the car's filter]
+  MAPS([OpenStreetMap or a driven lap]) --> P9[P9 Track building]
+  TT([Turntable logs]) --> P10[P10 Turntable calibration]
+
+  P1 -. "FILL request" .-> CAR([Car])
+  P1 --> P2[P2 Live lap distance and delta]
+  P3 --> P8[P8 Lap finding and comparison]
+  P4 -. "bias, up, forward, stops" .-> P6
+  P5 -. "gyro scale, mount" .-> P6
+  P5 -. "filter parameters" .-> P7
+  P6 -- "scored side by side" --- P7
+  P9 -. "centreline" .-> P2
+  P9 -. "centreline" .-> P8
+  P8 -. "reference lap" .-> P2
+
+  P5 -. "CAL upload" .-> CAR
+  P10 -. "CAL upload" .-> CAR
+  P9 -. "track file or TRK upload" .-> CAR
+  P8 -. "REF and SEC upload" .-> CAR
+```
+
+### Algorithms: inputs and outputs
+
+**On the car**
+
+**C1 GPS parsing** (`readGpsSerial`, `gpsChecksumValid`): every sentence, 20 Hz
+- Inputs: NMEA bytes on `Serial2`
+- Outputs: latitude, longitude, Doppler speed, course, date and time (RMC);
+  altitude, fix quality, satellites (GGA); a count of bad checksums
+
+**C2 IMU reading** (`imuReadRegs`): 100 Hz
+- Inputs: MPU-9150 registers over software I2C; the data-ready interrupt's time
+- Outputs: accelerometer, gyro and magnetometer counts; the sample's
+  `micros()` time
+
+**C3 GPS-disciplined clock** (`gpsSyncClock`, `gpsDisciplinedUtc`)
+- Inputs: the 1PPS edge time, UTC from C1, the sample time from C2
+- Outputs: `imuSampleUtc`. Only logged; no other algorithm on the car uses it.
+  With no 1PPS since boot it stays invalid (-1 in the log)
+
+**C4 Still-window calibration** (`fuseCollectStill`): once, over 5 s parked
+- Inputs: gyro and accelerometer counts (C2), Doppler speed (C1), scale
+  matrices from `CAL`
+- Outputs: gyro bias, the up direction, measured gravity, accelerometer offsets
+
+**C5 Mount direction** (`fuseTriadAccumulate`, `fuseTriadPublish`): while moving
+above 10 mph
+- Inputs: gyro and accelerometer counts (C2), Doppler speed (C1), up, gravity
+  and gyro bias (C4)
+- Outputs: forward, left and up in IMU axes; "ready", before which C6 ignores
+  the accelerometer
+
+**C6 Position and speed filter** (`fusePredict`, `fuseUpdateGps`): predicts on
+each IMU sample, corrects on each RMC sentence
+- Inputs: gyro and accelerometer counts and sample time (C2); position, Doppler
+  speed and course (C1); bias and offsets (C4); mount direction (C5); stopped
+  (C7); restart request (C11); scale, lever arm, GPS lag and sigmas from `CAL`
+- Outputs: north, east, speed, heading, gyro bias, accelerometer bias
+
+**C7 Stop detector** (`fuseUpdateGps`, `fuseZeroSpeed`)
+- Inputs: position and Doppler speed (C1)
+- Outputs: stopped or not (under 1 mph and inside a 1 m circle for 1.5 s); while
+  stopped, a zero-speed correction to C6 on each IMU sample
+
+**C8 Altitude filter** (in `fuseUpdateGps`): 2 states, GPS only
+- Inputs: GPS altitude (C1)
+- Outputs: filtered altitude, climb rate
+
+**C9 Fused channels** (`fuseOutputs`): 40 Hz
+- Inputs: the filter state (C6), altitude (C8), raw counts (C2), calibration
+  (C4, C5, `CAL`)
+- Outputs: `fusedLat`, `fusedLon`, `fusedAlt`, `fusedSpeed`, `fusedAccLong`,
+  `fusedAccLat`, `fusedRollRate`, `fusedPitchRate`, `fusedYawRate`
+
+**C10 Venue selection** (`ctrkConsider`, `ctrkLoad`)
+- Inputs: position (C1), the `/TRACKS/*.TRK` files, the venue C11 or the pit
+  has committed to
+- Outputs: the loaded centreline, start/finish line and sector boundaries
+
+**C11 Lap engine** (`lapEngine`, `trackProject`, `lapCrossTime`): each GPS
+sentence
+- Inputs: position and speed (C6), or C1's when C6 has no fix or is too far
+  from the receiver; centreline and line (C10)
+- Outputs: `trackId`, `lapDist`, `lapElapsed`, `lapCount`, last lap time, the
+  interpolated crossing time; a restart request to C6 when its position stays
+  more than 25 m from the receiver's
+
+**C12 Sectors** (`sectorUpdate`)
+- Inputs: lap distance and elapsed time (C11); boundaries (C10 or `SEC`)
+- Outputs: sector times, in the lap table and the `!LAP` message
+
+**C13 Predictive delta and best lap** (`lapStoreSample`,
+`lapUpdatePrediction`, `lapComplete`)
+- Inputs: lap distance, elapsed time and crossings (C11); a reference from
+  `BEST.DAT` or `REF`
+- Outputs: `deltaBest`, `predictedLap`, `bestLap`; a new reference, saved to
+  `BEST.DAT`, when a lap is faster
+
+**C14 Telemetry, logging and backfill** (`binSendFrame`, `logPump`, `fillPump`)
+- Inputs: every channel above; race flag, pit call and pit speed from the pit;
+  `FILL` requests
+- Outputs: on-change frames at 10 Hz to the radio and, separately, to the
+  phone; the 40 Hz SD log; replayed frames from RAM or the card
+
+The motor speed and PWM code runs beside these and feeds none of them. The
+magnetometer is logged but has no consumer.
+
+**Pit PC**
+
+**P1 Decoding and gap detection** (`BinaryDecoder`, `SerialReader`)
+- Inputs: bytes from the pit radio
+- Outputs: CRC-checked rows of channels; missing sequence numbers, sent back as
+  `FILL` requests; replayed rows
+
+**P2 Live lap distance and delta** (`LiveProjector`, `_delta_now`)
+- Inputs: receiver position, `lapCount` and uptime (P1); centreline (P9); a
+  saved reference lap (P8)
+- Outputs: `lapDistOsm`, `deltaBestOsm`, drawn beside the car's own
+
+**P3 Outlier filters** (`filters.py`)
+- Inputs: raw log channels, the filter settings
+- Outputs: cleaned channels, with rejected samples blanked; counts of what was
+  rejected. P4 to P7 read the raw log instead, behind their own checks
+
+**P4 Startup calibration** (`boot_cal.py`, `triad_boot.py`)
+- Inputs: raw IMU counts, speed, position
+- Outputs: gyro bias, up, forward and left; when the car was still; which moves
+  were in reverse; the filter's starting attitude
+
+**P5 Drive calibration** (`fusion.calibrate`, `params_from_log`)
+- Inputs: raw IMU counts, speed, course; `imuSampleUtc` and `gpsTime` for the
+  GPS lag
+- Outputs: gyro and accelerometer scale, gyro bias, mount direction, GPS lag,
+  position sigma
+
+**P6 24-state estimator** (`fusion_full.derive_channels`): Lap Analysis and
+Estimator tabs
+- Inputs: raw IMU counts, position, speed, course; calibration (P4, P5)
+- Outputs: `fused_*` channels, including full attitude; fixes rejected; warnings
+
+**P7 Copy of the car's filter** (`fusion.Ekf6`): Estimator tab
+- Inputs: the raw log, and the parameters the car would be sent (P5, or typed)
+- Outputs: position and speed, scored against GPS beside P6
+
+**P8 Lap finding and comparison** (`laptiming.py`)
+- Inputs: cleaned position and speed (P3); centreline and sector boundaries (P9)
+- Outputs: laps, sector times, the optimal lap, time against distance, delta to
+  another lap; reference laps for P2 and the car
+
+**P9 Track building** (`fetch_track.py`, `track_edit.py`, `export_trk.py`)
+- Inputs: OpenStreetMap ways, driven laps, or points drawn by hand; the
+  start/finish position and direction
+- Outputs: a smoothed, evenly spaced centreline; the `.TRK` file or `TRK` upload
+
+**P10 Turntable calibration** (`turntable.py`)
+- Inputs: IMU logs at known spin rates and orientations
+- Outputs: gyro and accelerometer 3x3 matrices, biases
+
+**Phone**
+
+**A1 Phone dash** (`Decoder.kt`, `Dash.kt`)
+- Inputs: the phone's own frame stream through the ESP32 relay
+- Outputs: flag, pit call and speed warning, lap, last lap, delta, calibration
+  progress; blank after 1 s without a frame
 
 ---
 

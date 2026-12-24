@@ -142,18 +142,24 @@ Antenna: SMA edge connector with a 33 nH inductor and 22 pF capacitor from
 3.3 V for an optional active-antenna bias. Solder jumpers: **SJ1 BTS**
 (BOOT_SEL), **SJ2 PSE** (search-engine mode: low-power vs enhanced
 acquisition), **SJ3 BAT** (a VBAT path from 3.3 V through a BAS16 diode and
-330 Ω; its default state was not worked out from the schematic). Red status
+330 Ω; closed by default). PPS goes **straight from the chip to JP2 pin 4**, with
+no pull-down or buffer. Reset is a plain RC, 33 kΩ and 1 µF (33 ms); the
+datasheet accepts that only for a fast-rising supply and wants a reset IC for a
+slow one (note 1, p. 11). Red status
 LED on NAV, active low until a fix. VBAT (JP2 pin 1) is the pin to feed from a
 coin cell for hot starts.
 
 Wiring to the Due (see the pin map below): JP1 TX0 → Due RX2 (D17), JP2 PPS
-→ D22, 3.3 V and GND from the Due. The Due's TX2 (D16) to JP1 RX0 is only
-needed to send configuration.
+→ D22. The Due's TX2 (D16) to JP1 RX0 is only needed to send configuration,
+and is **disconnected since 2026-12-23**. Since then 3.3 V and GND come from the
+ESP32 relay board, not the Due, so the ESP32-to-Due ground wire is the GPS's
+signal ground. **Power the GPS after the Due is running** (see below).
 
 Gotchas from the datasheet:
 - **The 1PPS pin must not be pulled high during power-on reset**, or the module
-  enters debug mode and freezes (note 7, p. 11). D22 is a plain `INPUT`, which
-  is safe; do not add `INPUT_PULLUP`.
+  enters debug mode and freezes (note 7, p. 11). D22 is a plain `INPUT`; do
+  not add `INPUT_PULLUP`. That only holds once the sketch runs: from reset
+  until then the Due's pins have their pull-ups on.
 - Without a VBAT supply the receiver **cold-starts every power-up** (29 s
   instead of about 1 s).
 - Logic is 3.3 V: not 5 V tolerant.
@@ -171,6 +177,30 @@ Gotchas from the datasheet:
 > withdraws the last fix, and the GUI shows "NO DATA". The `!GPS,0` report and
 > the withdrawn fix were seen on the car during the 2026-12-23 fault.
 > The 1PPS started only about 20 s after the fourth satellite (seen once).
+>
+> The card logs of 2026-12-23 show it **failing at power-up, not while
+> driving**: four of thirteen began with no sentence at all (106 s and 9650 s
+> before the first; never in the 70 s and 237 s logs). It then starts from its
+> factory clock (`date=280606`), as it does after every power-up. Once running
+> it held a fix through both drives (12.5 and 15.6 min, 6 or more satellites).
+>
+> **It fails to boot when powered up with the Due** (power-cycle counts,
+> 2026-12-23). Powered with or just before the Due: silent 13 of 16, on the
+> Due's 3.3 V or the ESP32's, PPS wire on or off. Powered with the Due already
+> running: silent about 2 of 24, and 0 of 16 on the ESP32's 3.3 V. So the GND
+> contact blamed above was probably not the cause: reseating it re-powered the
+> module with the Due up. Likely mechanism, not proven: the Due's pins disturb
+> the module's boot through the signal wires. While silent, 3.3 V read correct
+> and the 1PPS pulsed about every 4.1 s. **Workaround: plug the Due in first,
+> the ESP32 (which feeds the GPS) 5 s later.**
+>
+> Narrowed down by the project owner the same night: GPS on the ESP32's 3.3 V
+> with the **Due off** started 5 of 5 on power alone, 5 of 5 with TX0 to D17
+> added, 5 of 5 with D16 added, and **0 of 5 with PPS on D22**. That matches the
+> datasheet's note 7. Untested fix: 10 kΩ from PPS to GND at the GPS (JP2 pins
+> 4 and 2). The failures on the Due's 3.3 V with PPS off (4 of 6) need another
+> cause, perhaps a slow supply rise, so keep the GPS on the ESP32's 3.3 V.
+> PPS only feeds `imuSampleUtc`; the car runs without it.
 
 > **Open items.** The module's configuration (20 Hz, 115200 baud, sentence
 > list) is stored in its own flash, and the command that set it is not in the
@@ -367,7 +397,7 @@ function.
 | D15 (RX3) | Serial3 RX | ESP32 GPIO17 (UART2 TX) | Bluetooth relay |
 | D18 (TX1) | Serial1 TX, 115200 | XBee pin 3, DIN | Radio link to the pit |
 | D19 (RX1) | Serial1 RX | XBee pin 2, DOUT | Radio link to the pit |
-| D16 (TX2) | Serial2 TX | GPS RX | Not confirmed in the code (only reads seen) |
+| D16 (TX2) | Serial2 TX | GPS RX | Disconnected 2026-12-23; only needed to configure the GPS |
 | D17 (RX2) | Serial2 RX, 115200 | GPS TX | NMEA `$GPRMC` |
 | D22 | 1PPS interrupt | GPS 1PPS | |
 | D20 (SDA) | I2C, software reads (`Wire` for setup) | MPU-9150 SDA | `0x68`; mag at `0x0C` |

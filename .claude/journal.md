@@ -12,7 +12,7 @@ the day's main result, not complete logs.
 
 ## 2026-12-23
 
-Flashed the phone's own stream; the project owner confirmed the Android app live on Android 17 and 13 and approved the new dash (0.5). Telemetry then froze 1.5 s every 2 s: the HUD's bus had stopped answering. HUD writes now give up after 1 ms and retry every 5 s; the HUD was then unplugged and compiled out. Earlier dash blanks were on the Bluetooth side, cause open; app 0.7 logs each one. The GPS went silent again; reseating GND restored it, so that contact needs fixing. Still to do: drive.
+Android app confirmed live on Android 17 and 13; new dash approved (0.5). Telemetry then froze 1.5 s every 2 s: the HUD's bus had stopped answering. HUD writes now give up after 1 ms; the HUD was then unplugged and compiled out. Dash blanks are on the Bluetooth side, cause open; app 0.7 logs them. Two drives logged, no GPS drops. The silent GPS is a boot failure: powered with the Due it failed 13 of 16 times, powered after it 2 of 24; permanent fix to do. Lap Analysis maps the whole log, laps or not.
 
 ## 2026-12-22
 

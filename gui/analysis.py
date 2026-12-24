@@ -120,6 +120,52 @@ def load_reference(path):
     return ref
 
 
+# The whole log's path on the map. A colour no lap uses, and thin, so it sits
+# behind the laps rather than competing with them.
+LOG_PATH_COLOUR = "#9FE8F5"
+LOG_PATH_STEP_M = 1.0           # smallest move worth another point
+LOG_PATH_MAX_POINTS = 20000
+LOG_PATH_GAP_S = 2.0            # no fix for longer than this breaks the line
+
+
+def whole_log_path(t, data):
+    """The log's GPS path as Web Mercator (xs, ys), or None without fixes.
+
+    Needs no track and no laps. Samples without a fix are left out, and a gap
+    of more than LOG_PATH_GAP_S breaks the line (a NaN point) instead of
+    drawing a straight road the car never drove. Points closer together than
+    LOG_PATH_STEP_M are dropped: a log parked for hours is a million rows at
+    one spot, and drawing them all would stall every pan of the map.
+    """
+    lat, lon = data.get("latitude"), data.get("longitude")
+    if lat is None or lon is None:
+        return None
+    ok = (np.isfinite(t) & np.isfinite(lat) & np.isfinite(lon)
+          & (lat != 0) & (lon != 0))
+    fix = data.get("fixQual")
+    # Believed only if it ever reports a fix: logs from before 2026-10-02 are one
+    # column out of step there (see FIELDS), and read 0 all the way through.
+    if fix is not None and np.any(fix >= 1):
+        ok &= ~(fix == 0)
+    k = np.flatnonzero(ok)
+    if len(k) < 2:
+        return None
+    xs, ys = lonlat_to_meters_array(lon[k], lat[k])
+    # Where the line must break, by time between fixes, before any thinning.
+    breaks = np.cumsum(np.r_[False, np.diff(t[k]) > LOG_PATH_GAP_S])
+    # Mercator metres are stretched by 1/cos(latitude).
+    cell = LOG_PATH_STEP_M / np.cos(np.radians(float(np.median(lat[k]))))
+    cx, cy = np.floor(xs / cell), np.floor(ys / cell)
+    keep = np.r_[True, (np.diff(cx) != 0) | (np.diff(cy) != 0)
+                 | (np.diff(breaks) != 0)]
+    keep[-1] = True
+    j = np.flatnonzero(keep)
+    if len(j) > LOG_PATH_MAX_POINTS:
+        j = j[np.linspace(0, len(j) - 1, LOG_PATH_MAX_POINTS).astype(int)]
+    at = np.flatnonzero(np.diff(breaks[j])) + 1
+    return np.insert(xs[j], at, np.nan), np.insert(ys[j], at, np.nan)
+
+
 class _RefCombo(QtWidgets.QComboBox):
     """A picker that re-reads the directory every time it is opened.
 
@@ -972,6 +1018,7 @@ class LapAnalysis(QtWidgets.QWidget):
         self.map_marks = []                 # cursor positions drawn on the map
         self._map_laps = []                 # (lap index, colour) in palette order
         self._map_framed = False
+        self.log_curves = []                # the whole log's path and its ends
 
         v = QtWidgets.QVBoxLayout(self)
         bar = QtWidgets.QHBoxLayout()
@@ -1188,6 +1235,14 @@ class LapAnalysis(QtWidgets.QWidget):
         for _cb in (self.map_raw_cb, self.map_fused_cb):
             _cb.toggled.connect(self._map_paths_changed)
             map_row.addWidget(_cb)
+        self.map_log_cb = QtWidgets.QCheckBox("Whole log")
+        self.map_log_cb.setChecked(True)
+        self.map_log_cb.setToolTip(
+            "Everywhere this log went, laps or not: green dot at the first "
+            "fix, red square at the last.\n"
+            "The line breaks where there was no GPS fix.")
+        self.map_log_cb.toggled.connect(self._map_paths_changed)
+        map_row.addWidget(self.map_log_cb)
         map_row.addStretch(1)
         map_v.addLayout(map_row)
         map_v.addWidget(self.map, 1)
@@ -1262,6 +1317,9 @@ class LapAnalysis(QtWidgets.QWidget):
         self._apply_filters()
         self.s = None
         self._map_framed = False
+        # The path of the log just opened, before any lap detection: "where
+        # was this?" is how you tell one TLMnnn.CSV from another.
+        self._draw_log_path(frame=True)
         self.laps = []
         self.table.setRowCount(0)
 
@@ -2008,6 +2066,7 @@ class LapAnalysis(QtWidgets.QWidget):
         if not self.raw:
             return
         self._apply_filters()
+        self._draw_log_path()
         if self.track is not None:
             self.analyse()          # lap detection depends on the filtering
         else:
@@ -2223,6 +2282,34 @@ class LapAnalysis(QtWidgets.QWidget):
             c.setVisible(self.map_raw_cb.isChecked())
         for c in self.map_fused_curves:
             c.setVisible(self.map_fused_cb.isChecked())
+        for c in self.log_curves:
+            c.setVisible(self.map_log_cb.isChecked())
+
+    def _draw_log_path(self, frame=False):
+        """Draw the whole log's GPS path, and fit the map to it if asked."""
+        for c in self.log_curves:
+            self.map.plot.removeItem(c)
+        self.log_curves = []
+        path = whole_log_path(self.t, self.data)
+        if path is None:
+            return
+        xs, ys = path
+        line = self.map.plot.plot(
+            xs, ys, pen=pg.mkPen(LOG_PATH_COLOUR, width=1.5),
+            connect="finite", antialias=False)
+        line.setZValue(-10)                 # above the tiles, below the laps
+        self.log_curves.append(line)
+        for i, symbol, colour in ((0, "o", "#30D158"), (-1, "s", "#FF453A")):
+            mk = pg.ScatterPlotItem(
+                [xs[i]], [ys[i]], size=11, symbol=symbol,
+                brush=pg.mkBrush(colour), pen=pg.mkPen("#ffffff", width=1))
+            mk.setZValue(10)
+            self.map.plot.addItem(mk)
+            self.log_curves.append(mk)
+        self._map_paths_changed()
+        if frame:
+            self.map.frame_extent(np.nanmin(xs), np.nanmax(xs),
+                                  np.nanmin(ys), np.nanmax(ys))
 
     def _add_fused_curve(self, lap, colour):
         """Draw one lap's fused path.
