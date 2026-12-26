@@ -85,6 +85,13 @@ fun main() {
     Rig().feed("!GPS,1\n!AC".toByteArray(), EXAMPLE, "K,G\r\n".toByteArray()).run {
         check("text around and across a frame", text, listOf("!GPS,1", "!ACK,G"))
     }
+    Rig().feed("!TRACK,2,Laguna Seca\r\n".toByteArray()).run {
+        check("track name", s.track to text.size, (2 to "Laguna Seca") to 0)
+        feed("!TRACK,255,\r\n".toByteArray())
+        check("no track yet", s.track, 255 to "")
+        s.linkReset()
+        check("track forgotten with the link", s.track, null)
+    }
     Rig().feed(schemaText(skip = 7), EXAMPLE).run {
         check("schema with a lost line refused", Triple(s.schema, s.badSchemas, frames.size), Triple(null, 1L, 0))
     }
@@ -177,6 +184,47 @@ fun main() {
         dash("pitRequested" to 1.0, stale = true).run { listOf(calLeft, accelWait, flag, pitCalled, lap, lastLap, delta, deltaText) }.toSet(),
         setOf(null))
     check("screen stale: no pit warning", dash("pitRequested" to 1.0, stale = true).tooFast, false)
+
+    val tsch = Schema(listOf(Channel(0, "trackId", 0, 1.0, "")), null)
+    fun track(id: Double, t: Pair<Int, String>?, stale: Boolean = false) = Dash.of(tsch, mapOf("trackId" to id), stale, t).track
+    check("screen track", track(2.0, 2 to "Laguna Seca"), "Laguna Seca")
+    check("screen track: none yet, name of another, no name, stale",
+        listOf(track(255.0, 255 to ""), track(1.0, 2 to "Laguna Seca"), track(2.0, null), track(2.0, 2 to "Laguna Seca", true)).toSet(),
+        setOf(null))
+
+    // Sector table. Lap so far 40 s: S1 done in 30.0 (ref 30.4), S2 running, S3 from the lap before.
+    fun sect(body: String) = "$body*${"%04X".format(crc16(body.toByteArray()))}\r\n".toByteArray()
+    val good = "!SECT,1,30400,31700,26000,30000,33000,25500,2,0,1,88100,87900,87000"
+    val sec = Rig().feed(sect(good)).run { check("sectors not shown as text", text.size, 0); s.sectors }
+    check("sectors decoded", sec, Sectors(1, listOf(30.4, 31.7, 26.0), listOf(30.0, 33.0, 25.5), listOf(2, 0, 1), 88.1, 87.9, 87.0))
+    Rig().feed(sect(good).also { it[9] = '9'.code.toByte() }, sect("!SECT,1,2,3"), "$good\n".toByteArray()).run {
+        check("damaged, short or unchecked sectors refused", s.sectors to text.size, null to 0)
+    }
+    // The car's own state: what the start screen's buttons go by.
+    fun car(vararg b: ByteArray) = Rig().feed(*b).run { s.car to text.size }
+    check("car logging", car(sect("!CAR,1,2,/LOGS/TLM045.CSV")), CarState(true, false, 2, "TLM045.CSV") to 0)
+    check("car logging stopped", car(sect("!CAR,1,2,/LOGS/TLM045.CSV"), sect("!CAR,2,2,")), CarState(false, true, 2, "") to 0)
+    check("car not logging", car(sect("!CAR,0,0,")), CarState(false, false, 0, "") to 0)
+    check("damaged, short, unknown or unchecked car state refused",
+        car(sect("!CAR,1,2,A.CSV").also { it[5] = '2'.code.toByte() }, sect("!CAR,2"), sect("!CAR,3,0,"), "!CAR,2,0,\n".toByteArray()),
+        null to 0)
+    check("car state forgotten on reconnect", Rig().feed(sect("!CAR,2,0,")).run { s.linkReset(); s.car }, null)
+    val lsch = Schema(listOf(Channel(0, "trackId", 0, 1.0, ""), Channel(1, "lapElapsed", 4, 1.0, "")), null)
+    fun lap(elapsed: Double, s: Sectors?, track: Double = 2.0, stale: Boolean = false) =
+        Dash.of(lsch, mapOf("trackId" to track, "lapElapsed" to elapsed), stale, null, s)
+    fun cells(d: Dash) = d.sectors.map { Triple(it.time, it.mark, it.old) }
+    check("sector table", cells(lap(40.0, sec)),
+        listOf(Triple("30.0", Dash.Mark.BEAT_REF, false), Triple("10.0", Dash.Mark.NONE, false), Triple("25.5", Dash.Mark.SESSION_BEST, true)))
+    check("sector refs", lap(40.0, sec).sectors.map { it.ref }, listOf("30.4", "31.7", "26.0"))
+    check("sector neither", cells(lap(70.0, sec?.copy(running = 2)))[1], Triple("33.0", Dash.Mark.NONE, false))
+    check("clock ahead of the sectors at the line", cells(lap(0.05, sec?.copy(running = 2)))[2], Triple("25.5", Dash.Mark.SESSION_BEST, true))
+    check("sector before it missed", cells(lap(40.0, sec?.copy(times = listOf(null, 33.0, 25.5), marks = listOf(0, 0, 1)))),
+        listOf(Triple(null, Dash.Mark.NONE, false), Triple("33.0", Dash.Mark.NONE, true), Triple("25.5", Dash.Mark.SESSION_BEST, true)))
+    check("session laps", lap(40.0, sec).run { listOf(bestLap, refLap, optimal, lapNow) }, listOf("1:27.9", "1:28.1", "1:27.0", "0:40.0"))
+    check("no lap clock before a track is known", lap(40.0, null, track = 255.0).lapNow, null)
+    check("sector table stale is blank", lap(40.0, sec, stale = true).run {
+        (sectors.flatMap { listOf(it.ref, it.time) } + listOf(bestLap, refLap, optimal, lapNow)).toSet() }, setOf(null))
+    check("demo sectors", Rig().apply { for (k in 0 until 1000) s.feed(demo.tick(k)) }.s.sectors?.optimal, 88.0)
 
     println(if (failed == 0) "vectors: all passed" else "vectors: $failed FAILED")
     if (failed > 0) exitProcess(1)

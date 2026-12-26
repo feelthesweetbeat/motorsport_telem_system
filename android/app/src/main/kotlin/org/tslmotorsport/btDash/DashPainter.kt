@@ -64,9 +64,7 @@ class DashPainter {
         val wide = (r - l) * 0.86f
         val tall = b - t
         if (d.pitCalled != true) {
-            tile(c, l, t, r, b, TILE)
-            label(c, "PIT", l, t, r, b, GREY)
-            text(c, "-", x, (t + b) / 2, wide, tall * 0.36f, GREY)
+            times(c, d, l, t, r, b)
             return
         }
         // Too fast flashes red; a call with no limit flashes, as on the HUD.
@@ -86,11 +84,44 @@ class DashPainter {
         text(c, if (d.tooFast) "TOO FAST" else "mph limit", x, t + tall * 0.84f, wide, tall * 0.17f, ink)
     }
 
+    /** In the PIT tile while there is no call: the sectors, then the session's laps. */
+    private fun times(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float) {
+        tile(c, l, t, r, b, TILE)
+        val wide = r - l
+        val row = (b - t) / 7.4f
+        val left = l + wide * 0.05f
+        val right = r - wide * 0.05f
+        val refX = l + wide * 0.56f
+        fun y(i: Int) = t + row * (i + 0.6f)
+        text(c, "REF", refX, y(0), wide * 0.3f, row * 0.55f, GREY, Paint.Align.RIGHT)
+        text(c, "LIVE", right, y(0), wide * 0.3f, row * 0.55f, GREY, Paint.Align.RIGHT)
+        d.sectors.forEachIndexed { i, s ->
+            val ink = when (s.mark) {
+                Dash.Mark.BEAT_REF -> if (s.old) DARK_PURPLE else PURPLE
+                Dash.Mark.SESSION_BEST -> if (s.old) DARK_GREEN else GREEN
+                Dash.Mark.NONE -> if (s.old || s.time == null) GREY else WHITE
+            }
+            text(c, "S${i + 1}", left, y(i + 1), wide * 0.15f, row * 0.7f, GREY, Paint.Align.LEFT)
+            text(c, s.ref ?: "-", refX, y(i + 1), wide * 0.36f, row * 0.85f, if (s.ref == null) GREY else WHITE, Paint.Align.RIGHT)
+            text(c, s.time ?: "-", right, y(i + 1), wide * 0.36f, row * 0.85f, ink, Paint.Align.RIGHT)
+        }
+        paint.color = GREY
+        c.drawRect(left, t + row * 4.18f, right, t + row * 4.22f, paint)
+        listOf("BEST" to d.bestLap, "REF LAP" to d.refLap, "OPTIMAL" to d.optimal).forEachIndexed { i, (name, v) ->
+            val at = y(i + 4) + row * 0.25f
+            text(c, name, left, at, wide * 0.42f, row * 0.55f, GREY, Paint.Align.LEFT)
+            text(c, v ?: "-", right, at, wide * 0.48f, row * 0.85f, if (v == null) GREY else WHITE, Paint.Align.RIGHT)
+        }
+    }
+
     private fun lastLap(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float) {
         tile(c, l, t, r, b, TILE)
         label(c, "LAST LAP", l, t, r, b, GREY)
-        text(c, d.lastLap ?: "-", (l + r) / 2, t + (b - t) * 0.61f, (r - l) * 0.9f, (b - t) * 0.58f,
+        text(c, d.lastLap ?: "-", (l + r) / 2, t + (b - t) * 0.43f, (r - l) * 0.9f, (b - t) * 0.42f,
             if (d.lastLap == null) GREY else WHITE)
+        text(c, "NOW", l + (r - l) * 0.05f, t + (b - t) * 0.82f, r - l, (b - t) * 0.14f, GREY, Paint.Align.LEFT)
+        text(c, d.lapNow ?: "-", (l + r) / 2, t + (b - t) * 0.82f, (r - l) * 0.6f, (b - t) * 0.3f,
+            if (d.lapNow == null) GREY else WHITE)
     }
 
     private fun lap(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float) {
@@ -194,6 +225,9 @@ class DashPainter {
         const val GREY = 0xFF9AA0A6.toInt()
         const val TILE = 0xFF1E2124.toInt()
         const val GREEN = 0xFF00C853.toInt()
+        const val DARK_GREEN = 0xFF1B8A48.toInt()
+        const val PURPLE = 0xFFD070FF.toInt()
+        const val DARK_PURPLE = 0xFF9250B4.toInt()
         const val YELLOW = 0xFFFFD600.toInt()
         const val RED = 0xFFFF1F1F.toInt()
         const val DARK_RED = 0xFF5A0000.toInt()

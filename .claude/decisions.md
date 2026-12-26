@@ -10,6 +10,24 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## The phone may stop and start logging, and start a new session
+
+**2026-12-25 · Status: implemented, flashed; stop and start tested over the radio, not yet from a phone**
+
+The project owner asked for both buttons on the app's start screen. This
+supersedes the part of "The phone gets a mirror of the live stream, a separate
+command path, and one command" that kept the phone from stopping the logger. The
+separate dispatcher stays, and flags and pit calls remain the pit's alone. Stop
+and new session need a confirming tap; all must match exactly on the wire, and count as done
+only when the car's `!CAR` line says so. A new session is a new log file plus
+cleared session bests; the reference lap, lap number and calibration carry on.
+
+2026-12-26: first called "Shut down car"; renamed Stop / Start logging, and now the
+same `LOG 0` / `LOG 1` as the pit's. Stopping only makes the SD card safe: the
+project owner wants no sensor or peripheral put to sleep, so `mpuShutdown()` is
+removed. It guarded against the MPU holding its bus after a power cut or reset;
+`i2cBusRecover()` at boot remains for that.
+
 ## The HUD is disconnected and compiled out; the phone replaces it
 
 **2026-12-23 · Status: implemented, flashed; not yet driven**
@@ -213,7 +231,8 @@ A SparkFun Thing Plus ESP32-WROOM bridges `Serial3` to Bluetooth SPP.
 ## The phone gets a mirror of the live stream, a separate command path, and one command
 
 **2026-12-09 · Status: the mirror is superseded by "The phone gets its own
-stream" (2026-12-22); the separate command path stands**
+stream" (2026-12-22); "one command" by "The phone may stop and start
+logging" (2026-12-25); the separate command path stands**
 
 `Serial3` carries the same binary frames as the radio, byte for byte (framing
 shared through `binWriteWire`). It does **not** carry the SD-backfill replay or

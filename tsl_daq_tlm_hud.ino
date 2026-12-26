@@ -199,7 +199,7 @@ bool hudReady = false;          // set up; myHUD.fault says if it is answering
 // Definitions/Globals for SD Card logging (Adafruit Micro SD breakout, SPI)
 #define SD_CS_PIN              4 // Chip select for the SD breakout
 #define SD_FLUSH_PERIOD_MS  10000 // how often the log's size on the card is updated (a power cut loses at most this)
-#define STOP_CMD             'X' // sent on Serial1 to close the log and quiesce the IMU
+#define STOP_CMD             'X' // sent on Serial1 to close the log before power-off
 
 // Pit-wall -> car commands, single characters on Serial1 (case insensitive).
 // Race control state only; they do not touch logging or the IMU.
@@ -1102,37 +1102,11 @@ static void mpuRepointMagnetometer() {
   delay(20);
 }
 
-// Quiesces the IMU before power-off. Cutting power -- or soft-resetting the
-// SAM3X -- while the MPU's aux-I2C master is mid-transaction with the AK8975
-// can leave a device holding SDA low, wedging the bus so the next boot cannot
-// reach the MPU at all (seen on this bench: "MPU9150 connection failed" until
-// a full power cycle). Stopping the master and sleeping the part avoids that.
 static void softI2cTake();
 // A failed recovery is retried with a growing wait, rather than leaving the
 // IMU off for the rest of the session as it used to. 0 = none pending.
 static uint32_t imuRetryAtMs = 0;
 static uint32_t imuRetryWaitMs = 0;
-
-static void mpuShutdown() {
-  Wire.begin();                 // the pins back to the TWI for the library calls
-  detachInterrupt(digitalPinToInterrupt(MPU_INT_PIN));
-  imuReady = false;
-  imuRetryAtMs = 0;             // a pending retry must not start it up again
-  mpu.setIntEnabled(0x00);
-
-  // Stop the aux master polling the magnetometer, then power the AK8975 down
-  I2Cdev::writeByte(MPU_ADDR, MPU9150_RA_I2C_SLV0_CTRL, 0x00);
-  I2Cdev::writeByte(MPU_ADDR, MPU9150_RA_I2C_SLV2_CTRL, 0x00);
-  mpu.setI2CMasterModeEnabled(false);
-  mpu.setI2CBypassEnabled(true);
-  delay(10);
-  I2Cdev::writeByte(AK8975_ADDR, 0x0A, 0x00); // magnetometer power-down
-  delay(10);
-  mpu.setI2CBypassEnabled(false);
-
-  mpu.setSleepEnabled(true);
-  softI2cTake();                // the heartbeat still reads WHO_AM_I
-}
 
 // Re-establish the IMU after the I2C bus has been found wedged mid-session.
 //
@@ -1186,7 +1160,7 @@ static uint8_t i2cPins() {
 // 7 transfers an hour (NACK), which here costs one retry. Which step inside
 // Wire or the controller turned a refusal into a wedge has not been traced.
 //
-// Configuration (setup, recovery, shutdown) still goes through Wire and the
+// Configuration (setup, recovery) still goes through Wire and the
 // MPU9150 library; softI2cTake() moves the pins back to software afterwards.
 #define SOFT_I2C_HALF_US  5        // 100 kHz, the same clock the TWI used
 static Pio*     sPio = nullptr;
@@ -5435,6 +5409,8 @@ static void handleSecCommand(const char* line) {
       Serial1.println(F("!ERR,SEC boundaries must increase from zero"));
       return;
     }
+    // A crossing of the old boundary says nothing about the new one.
+    if (sectorBound[0] != b1 || sectorBound[1] != b2) sectorReset();
     sectorBound[0] = b1;
     sectorBound[1] = b2;
     bestSavePending = true;       // they belong to the track, so persist them
@@ -5911,8 +5887,143 @@ static void handleTrkCommand(const char* line) {
   Serial1.println(F("!ERR,TRK ?"));
 }
 
+// ---- this session's bests, for the phone ------------------------------------
+// Since power-on or the phone's NEWSESSION, at one venue: going to another starts
+// again. Only laps that
+// began at the start/finish line count. A lap begun by forcing the track starts
+// wherever the car happened to be, and would leave a false fastest sector.
+static uint32_t sessBestMs = 0;
+static uint32_t sessSecMs[SECTOR_COUNT] = {0, 0, 0};   // fastest; 0 = none yet
+static uint32_t lastSecMs[SECTOR_COUNT] = {0, 0, 0};   // the previous lap's
+static uint8_t  lastMark[SECTOR_COUNT] = {0, 0, 0};    // and sectorMark() of each
+static float    sessBound[SECTOR_COUNT - 1] = {0.0f, 0.0f};
+static char     sessTrack[20] = "";
+static bool     lapFromLine = false;
+
+// Forget what no longer applies: everything at a new venue, the sector times
+// when the boundaries move.
+static void sessCheck() {
+  if (trackId == TRACK_NONE) return;
+  const bool moved = strcasecmp(sessTrack, trackName(trackId)) != 0;
+  if (moved) {
+    strncpy(sessTrack, trackName(trackId), sizeof(sessTrack) - 1);
+    sessBestMs = 0;
+  }
+  if (moved || sessBound[0] != sectorBound[0] || sessBound[1] != sectorBound[1]) {
+    memcpy(sessBound, sectorBound, sizeof(sessBound));
+    memset(sessSecMs, 0, sizeof(sessSecMs));
+    memset(lastSecMs, 0, sizeof(lastSecMs));
+    memset(lastMark, 0, sizeof(lastMark));
+  }
+}
+
+// A new session asked for: the bests start again. The lap in progress began in
+// the old session, so it does not count towards the new one.
+static void sessReset() {
+  sessBestMs = 0;
+  memset(sessSecMs, 0, sizeof(sessSecMs));
+  memset(lastSecMs, 0, sizeof(lastSecMs));
+  memset(lastMark, 0, sizeof(lastMark));
+  lapFromLine = false;
+}
+
+// Reference lap's elapsed ms at a distance; 0 = it does not say. Interpolated
+// between the nearest bins that hold a time, since a bin can be empty.
+static uint32_t refMsAt(float dist) {
+  float aD = 0.0f, aT = 0.0f;
+  for (uint16_t i = 0; i < refBestCount; i++) {
+    if (!refBest[i]) continue;
+    const float d = (i + 1) * REF_STEP_M;       // the bin's far edge
+    const float t = refBest[i] * 10.0f;
+    if (d >= dist) return (uint32_t)(aT + (t - aT) * (dist - aD) / (d - aD) + 0.5f);
+    aD = d;
+    aT = t;
+  }
+  return 0;
+}
+
+// The reference lap's three sectors; all 0 if there is none for this venue.
+static void refSectors(uint32_t* ref) {
+  memset(ref, 0, SECTOR_COUNT * sizeof(uint32_t));
+  if (trackId == TRACK_NONE || !refValid || !refBestCount || !bestHere()) return;
+  if (!(sectorBound[0] > 0.0f) || !(sectorBound[1] > sectorBound[0])) return;
+  const uint32_t r1 = refMsAt(sectorBound[0]);
+  const uint32_t r2 = refMsAt(sectorBound[1]);
+  if (!r1 || r2 <= r1 || bestLapMs <= r2) return;
+  ref[0] = r1; ref[1] = r2 - r1; ref[2] = bestLapMs - r2;
+}
+
+// 2 = faster than the reference, 1 = the session's fastest, 0 = neither.
+// Against the reference in tenths, as shown: its sectors are only good to
+// about 0.05 s, and equal numbers must not be called faster.
+static uint8_t sectorMark(uint32_t ms, uint32_t ref, uint32_t best) {
+  if (!ms) return 0;
+  if (ref && (ms + 50) / 100 < (ref + 50) / 100) return 2;
+  return (!best || ms <= best) ? 1 : 0;
+}
+
+// `ref` is the reference the lap was driven against, which it may since have
+// replaced.
+static void sessAddLap(const LapRec* r, const uint32_t* ref) {
+  sessCheck();
+  for (uint8_t i = 0; i < SECTOR_COUNT; i++) {
+    lastSecMs[i] = lapFromLine ? r->sec[i] : 0;
+    lastMark[i] = sectorMark(lastSecMs[i], ref[i], sessSecMs[i]);
+    if (lastSecMs[i] && (!sessSecMs[i] || lastSecMs[i] < sessSecMs[i]))
+      sessSecMs[i] = lastSecMs[i];
+  }
+  if (lapFromLine && (!sessBestMs || r->lapMs < sessBestMs)) sessBestMs = r->lapMs;
+}
+
+#if TLM_MIRROR3
+// "!SECT,<running>,<ref s1,s2,s3>,<s1,s2,s3>,<marks 1,2,3>,<ref lap>,<best>,<optimal>*<CRC>",
+// times in ms, 0 = none (telemetry-framing.md section 8). Sent when it changes
+// and once a second. Checksummed because a damaged digit would still look like
+// a lap time.
+static void phoneSectors(bool repeat) {
+  sessCheck();
+  const bool split = sectorBound[0] > 0.0f && sectorBound[1] > sectorBound[0];
+  uint32_t ref[SECTOR_COUNT], now[SECTOR_COUNT];
+  uint8_t mark[SECTOR_COUNT];
+  refSectors(ref);
+  const uint32_t refLap = (trackId != TRACK_NONE && refValid && refBestCount
+                           && bestHere()) ? bestLapMs : 0;
+  // Sectors not finished on this lap keep the previous lap's time, or the last
+  // sector's would vanish the moment it is set.
+  memcpy(now, lastSecMs, sizeof(now));
+  memcpy(mark, lastMark, sizeof(mark));
+  uint8_t running = 255;
+  if (split && trackId != TRACK_NONE && lapFromLine) {
+    running = sectorSeen[1] ? 2 : (sectorSeen[0] ? 1 : 0);
+    if (running >= 1) now[0] = sectorSeen[0] ? sectorAtMs[0] : 0;
+    if (running == 2) now[1] = sectorSeen[0] ? sectorAtMs[1] - sectorAtMs[0] : 0;
+    for (uint8_t i = 0; i < running; i++)
+      mark[i] = sectorMark(now[i], ref[i], sessSecMs[i]);
+  }
+  const uint32_t optimal = (sessSecMs[0] && sessSecMs[1] && sessSecMs[2])
+                           ? sessSecMs[0] + sessSecMs[1] + sessSecMs[2] : 0;
+  static char sent[128] = "";
+  char line[128];
+  snprintf(line, sizeof(line), "!SECT,%u,%lu,%lu,%lu,%lu,%lu,%lu,%u,%u,%u,%lu,%lu,%lu",
+           (unsigned)running, (unsigned long)ref[0], (unsigned long)ref[1],
+           (unsigned long)ref[2], (unsigned long)now[0], (unsigned long)now[1],
+           (unsigned long)now[2], (unsigned)mark[0], (unsigned)mark[1],
+           (unsigned)mark[2], (unsigned long)refLap,
+           (unsigned long)sessBestMs, (unsigned long)optimal);
+  if (!repeat && strcmp(line, sent) == 0) return;
+  strcpy(sent, line);
+  char crc[8];
+  snprintf(crc, sizeof(crc), "*%04X",
+           (unsigned)crc16((const uint8_t*)line, (uint16_t)strlen(line)));
+  Serial3.print(line);
+  Serial3.println(crc);
+}
+#endif
+
 static void lapComplete(uint32_t nowMs) {
   float lapS = (nowMs - lapStartMs) / 1000.0f;
+  uint32_t refWas[SECTOR_COUNT];      // before this lap can replace it
+  refSectors(refWas);
   if (lapS >= LAP_MIN_SECONDS && refCurCount > 0) {
     // A faster lap, OR any lap at a venue the stored reference is not for.
     // The second half matters because there is only ONE reference and it is
@@ -5975,7 +6086,9 @@ static void lapComplete(uint32_t nowMs) {
     rec.sec[2] = (sectorSeen[1] && lapTimeMs >= c2) ? (lapTimeMs - c2) : 0;
     lapLogAdd(lapCount, lapTimeMs, rec.sec);
     lapEmit(&Serial1, "!LAP,", lapCount, &rec);
+    sessAddLap(&rec, refWas);
   }
+  lapFromLine = true;
   sectorReset();
   lapStartMs = nowMs;
   lapDistM = 0.0f;
@@ -6261,6 +6374,8 @@ static void lapEngine() {
         Serial1.print(',');
         Serial1.println(L->name);
         lapStartMs = tCross;
+        lapFromLine = true;
+        sectorReset();        // crossings of a lap timed before TRACK AUTO
         lapDistM = 0.0f;
         refCurCount = 0;
       } else if (lapArmed) {
@@ -7461,9 +7576,83 @@ void updateHudDemo(){
 //}
 
 
+/* ----= Stop and start logging, new session =--- */
+static bool     logStopped = false;   // stopped on request, not by a fault
+static uint16_t sessCount = 0;        // new sessions since power-on
+
+// "LOG 0" and 'X' from the pit, "LOG 0" from the phone. Leaves the card safe to
+// lose power; sensors, filters, telemetry and lap timing run on. A download is
+// ended first: it holds the log paused, and ending it later would start the
+// logging again.
+static void logStop() {
+  if (tlmPaused) sdEndTransfer();
+  if (fillActive) fillEnd(F("cancelled"));
+  if (sdReady) {
+    logDrain();           // the queued lines belong in this file
+    sdReady = false;      // stop the TLM loop writing BEFORE closing
+    logFile.close();
+    Serial.print(F("SD log closed ("));
+    Serial.print(sdLogFileName);
+    Serial.println(F(")"));
+  }
+  if (bestSavePending) {          // otherwise written on the next tick
+    bestSavePending = false;
+    bestSave();
+  }
+  // The card may still be programming its last block (up to 250 ms by the spec).
+  const uint32_t t0 = millis();
+  while (SD.cardBusy() && millis() - t0 < 500) {}
+  logStopped = true;
+  Serial.println(F("logging stopped - safe to power off"));
+}
+
+// "LOG 1" from the pit or the phone: always a NEW file, unless already logging.
+// Null on success, else why not. Opening a file holds up loop() for a moment.
+static const __FlashStringHelper* logStart() {
+  if (tlmPaused) sdEndTransfer();
+  if (sdReady) return nullptr;
+  if (!sdBegin()) return F("no card");
+  if (!sdOpenNewLogFile()) return F("open failed");
+  sdWriteFailures = 0;
+  sdLastFlushMillis = millis();
+  sdReady = true;
+  logStopped = false;
+  imuLastSampleMs = millis();     // loop() was held up, not the IMU
+  Serial.print(F("SD logging started ("));
+  Serial.print(sdLogFileName);
+  Serial.println(F(")"));
+  return nullptr;
+}
+
+// Tells the pit, in the words its LOG command always answered with.
+static void logReport(const __FlashStringHelper* why) {
+  if (sdReady) {
+    Serial1.print(F("!LOG,1,"));
+    Serial1.println(sdLogFileName);
+  } else if (why) {
+    Serial1.print(F("!LOG,0,"));
+    Serial1.println(why);
+  } else {
+    Serial1.println(F("!LOG,0"));
+  }
+}
+
+// From the phone (NEWSESSION): a new log file and fresh session bests. Keeps the
+// reference lap, the lap number, the calibration and the filters' state.
+static const __FlashStringHelper* newSession() {
+  logStop();
+  logStopped = false;             // if the start fails, that is a fault
+  sessReset();
+  const __FlashStringHelper* why = logStart();
+  sessCount++;
+  Serial.print(F("new session "));
+  Serial.println(sessCount);
+  return why;
+}
+
 /* ----= Ground-station Commands =--- */
 // Dispatched from the Serial1 command reader in loop(). close()
-// syncs the data, directory entry and FAT, and mpuShutdown() leaves the I2C bus
+// syncs the data, directory entry and FAT, and logStop() waits for the card to go
 // idle, so once this acknowledges, power can be cut at any moment.
 // Acknowledge on the radio link so the pit wall can show the car's actual
 // state rather than assuming the command arrived. Deliberately NOT a '$' line,
@@ -7794,6 +7983,8 @@ void handleSketchCommand(const char* line) {
         trackId = n;
         trackForced = true;
         lapStartMs = millis();
+        lapFromLine = false;
+        sectorReset();
         lapDistM = 0.0f;
         refCurCount = 0;
         // Forcing a venue is a statement about where the car is, so its
@@ -7881,37 +8072,12 @@ void handleSketchCommand(const char* line) {
     const char* a = line + 3;
     while (*a == ' ') a++;
     if (*a == '1' || strncasecmp(a, "START", 5) == 0) {
-      if (sdReady) {
-        Serial1.print(F("!LOG,1,"));
-        Serial1.println(sdLogFileName);     // already running; report the file
-        return;
-      }
-      if (!sdBegin()) {
-        Serial1.println(F("!LOG,0,no card"));
-        return;
-      }
-      if (sdOpenNewLogFile()) {
-        sdReady = true;
-        Serial.print(F("SD logging started ("));
-        Serial.print(sdLogFileName);
-        Serial.println(F(")"));
-        Serial1.print(F("!LOG,1,"));
-        Serial1.println(sdLogFileName);
-      } else {
-        Serial1.println(F("!LOG,0,open failed"));
-      }
+      logReport(logStart());
       return;
     }
     if (*a == '0' || strncasecmp(a, "STOP", 4) == 0) {
-      if (sdReady) {
-        logDrain();           // the queued lines belong in this file
-        sdReady = false;      // stop the TLM loop writing BEFORE closing
-        logFile.close();
-        Serial.print(F("SD logging stopped ("));
-        Serial.print(sdLogFileName);
-        Serial.println(F(")"));
-      }
-      Serial1.println(F("!LOG,0"));
+      logStop();
+      logReport(nullptr);
       return;
     }
     // bare "LOG": just report
@@ -7944,18 +8110,7 @@ void handleSketchCommand(const char* line) {
       break;
 
     case STOP_CMD:
-      if (sdReady) {
-        logDrain();        // the queued lines belong in this file
-        sdReady = false;   // stop the TLM loop writing before closing
-        logFile.close();
-        Serial.print(F("SD log closed ("));
-        Serial.print(sdLogFileName);
-        Serial.println(F(")"));
-      } else {
-        Serial.println(F("SD logging already stopped"));
-      }
-      mpuShutdown();
-      Serial.println(F("IMU stopped - safe to power off"));
+      logStop();
       break;
 
     default:
@@ -7989,8 +8144,7 @@ void setup() {
   Serial.begin(115200);    // USB programming port: diagnostics only
   Serial1.begin(TLM_BAUD); // XBee -> RF -> PC XBee -> gui/telemetry_gui.py
 #if TLM_MIRROR3
-  // D14/D15 -> ESP32 -> Bluetooth SPP -> phone. Transmit only for now: nothing
-  // reads Serial3, so the phone cannot issue commands or request !SCHEMA yet.
+  // D14/D15 -> ESP32 -> Bluetooth SPP -> phone. Its commands: handlePhoneCommand().
   Serial3.begin(TLM_MIRROR3_BAUD);
 #endif
   Serial2.begin(115200); // GPS Comm
@@ -8221,18 +8375,49 @@ void setup() {
 //     the SD block stream. A phone sending "GET <file>" would push a megabyte
 //     over the radio to a ground station that never asked for it, while the
 //     phone itself saw nothing.
-//  2. Race control and shutdown belong to the pit wall. Whatever paired with
-//     the car last should not be able to throw a red flag or stop the logger.
+//  2. Race control belongs to the pit wall. Whatever paired with the car last
+//     should not be able to throw a red flag. (Stopping the logger was the pit's
+//     alone too, until the project owner asked for it on the phone, 2026-12-25.)
 //  3. The SD download protocol is stateful and single-client (tlmPaused,
 //     xferWasLogging). Two command paths driving it would corrupt a transfer.
 //
 // To add a phone command later: add a branch here and answer on Serial3. Keep
 // anything that mutates car state out of it unless that is explicitly wanted.
+#if TLM_MIRROR3
+// "!CAR,<state>,<sessions>,<log file>*<CRC>": state 0 = not logging, 1 = logging,
+// 2 = stopped on request, safe to switch off. Once a second, and as the answer to
+// LOG 0, LOG 1 and NEWSESSION, so the phone shows what the car did, not what it asked.
+static void phoneCarState() {
+  char line[56];
+  snprintf(line, sizeof(line), "!CAR,%u,%u,%s",
+           sdReady ? 1u : (logStopped ? 2u : 0u), (unsigned)sessCount,
+           sdReady ? sdLogFileName : "");
+  char crc[8];
+  snprintf(crc, sizeof(crc), "*%04X",
+           (unsigned)crc16((const uint8_t*)line, (uint16_t)strlen(line)));
+  Serial3.print(line);
+  Serial3.println(crc);
+}
+#endif
+
 static void handlePhoneCommand(const char* line) {
   if (strncasecmp(line, "SCHEMA", 6) == 0) {
     binSendSchemaTo(Serial3, PHONE_MASK);
     return;
   }
+#if TLM_MIRROR3
+  // Whole words only: junk on the link must not stop the logger. The pit is told
+  // in the lines it already understands.
+  const bool stop = strcmp(line, "LOG 0") == 0;
+  if (stop || strcmp(line, "LOG 1") == 0 || strcmp(line, "NEWSESSION") == 0) {
+    const __FlashStringHelper* why = nullptr;
+    if (stop) logStop();
+    else why = (line[0] == 'N') ? newSession() : logStart();
+    phoneCarState();
+    logReport(why);
+    return;
+  }
+#endif
   // Unrecognised lines are ignored in silence, as on the radio path: a freshly
   // paired SPP link can deliver junk, and it must not provoke a reply storm.
 }
@@ -8810,6 +8995,19 @@ void loop() {
       if ((tlmSeq % PHONE_STRIDE) == 0)
         STALL_T("phone", binSendFrame(Serial3, phoneLink, PHONE_STRIDE,
                                       raw, tlmSeq, millis()));
+      // The track's name once a second: the frames only carry its index.
+      // Repeated, so a phone that joins late or drops out needs no request;
+      // midway between two frames, so the TX ring has room for it.
+      if ((tlmSeq % TLM_HZ) == PHONE_STRIDE / 2) {
+        Serial3.print(F("!TRACK,"));
+        Serial3.print(raw[31]);
+        Serial3.print(',');
+        Serial3.println(trackId == TRACK_NONE ? "" : trackName(trackId));
+      }
+      if ((tlmSeq % TLM_HZ) == 3 * PHONE_STRIDE + PHONE_STRIDE / 2) phoneCarState();
+      // Also between frames, and its repeat half a second from the name's.
+      if ((tlmSeq % PHONE_STRIDE) == PHONE_STRIDE / 2)
+        STALL_T("phoneSect", phoneSectors((tlmSeq % TLM_HZ) == TLM_HZ / 2 + PHONE_STRIDE / 2));
 #endif
     }
 #endif

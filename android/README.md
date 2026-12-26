@@ -62,15 +62,26 @@ dropout and when it is reopened; **Disconnect** ends that. The screen stays on
 while there is a source. **Back** returns to the start screen: the car stays
 connected, the demo ends.
 
+The start screen also controls the car (needs firmware from 2026-12-25). Under the
+link status it shows whether the car is logging, and to which file. New session and
+Stop ask first; all report done only once the car confirms:
+
+| Button | Does |
+|---|---|
+| New session | a new log file; clears the session's best lap, best sectors and optimal. Also starts logging if it was stopped. Use it parked: the car stops recording for a few seconds |
+| Stop logging / Start logging | stop closes the log, so the power can be cut without damaging it, and everything else keeps running; start opens a new file and keeps the session's bests |
+
 **Dash** is the driving screen, landscape only:
 
 | Part | Shows |
 |---|---|
+| Status line | the link, then the track the car has detected (from its first crossing of a known start line; needs firmware from 2026-12-24) |
 | FLAG | green, yellow, or flashing red |
-| LAST LAP | m:ss.t |
+| LAST LAP | m:ss.t, with this lap's time so far under it (NOW) |
 | LAP | lap number |
 | CAL | HOLD STILL and its progress, then CAL OK, with the accelerometer's % to go under it |
 | PIT | the call and the limit; flashes red and says TOO FAST over the limit |
+| PIT, no call | each sector's reference and live time: white while running, then purple if faster than the reference, green if the session's best, else white. The previous lap's times stay, dimmed, until driven again. Below: best lap this session (since the car was switched on or New session), reference lap, and optimal (the fastest sectors added up). Needs firmware from 2026-12-24 |
 | Bar | `deltaBest`, zero in the middle, 4 s to each side: slower fills left in red, faster fills right in green. The number keeps the true value beyond 4 s |
 
 **Details** has everything the HUD shows as text, the counters and every channel.

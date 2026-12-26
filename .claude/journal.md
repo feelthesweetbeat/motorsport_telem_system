@@ -10,6 +10,18 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-26
+
+The app's shutdown became Stop / Start logging (0.12), sharing the pit's `LOG 0` / `LOG 1`. Stopping closes the log, writes any pending best lap and waits for the card; it no longer puts the IMU to sleep. Flashed; `LOG 0` / `LOG 1` checked over the radio: starting holds the loop 249 ms, filters and biases carry on. Not yet tried from a phone.
+
+## 2026-12-25
+
+App 0.10: **New session** and **Shut down car** on the start screen, each confirmed by a tap and by the car. Firmware: `NEWSESSION` and `SHUTDOWN` on `Serial3`, and a `!CAR` state line. A shutdown now also ends an SD download, which used to restart the logging afterwards. Tested on the PC and flashed (the first try failed to sync with the bootloader; the second verified and boots cleanly). Not yet tried from a phone.
+
+## 2026-12-24
+
+The car sends the detected track's name to the phone once a second (`!TRACK` on `Serial3`); the app shows it in the status line. Also a `!SECT` line with sector times, reference, session best and optimal: app 0.9 shows them in the PIT box while there is no call, and the running lap time under the last lap. Tested on the PC and flashed; boots cleanly. Not yet tried on a phone or driven.
+
 ## 2026-12-23
 
 Android app confirmed live on Android 17 and 13; new dash approved (0.5). Telemetry then froze 1.5 s every 2 s: the HUD's bus had stopped answering. HUD writes now give up after 1 ms; the HUD was then unplugged and compiled out. Dash blanks are on the Bluetooth side, cause open; app 0.7 logs them. Two drives logged, no GPS drops. The silent GPS is a boot failure: powered with the Due it failed 13 of 16 times, powered after it 2 of 24; permanent fix to do. Lap Analysis maps the whole log, laps or not.

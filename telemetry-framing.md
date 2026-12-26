@@ -284,7 +284,41 @@ byte-for-byte copy):
 - **Never paused:** a log download or a radio `QUIET` does not stop it, because
   a driver's display must not freeze when the pit wall does something.
 - **On-change and keyframes** work as in section 5, tracked separately.
+- **Track name:** a text line, `!TRACK,<trackId>,<name>`, once a second between
+  two frames, because the frames only carry the index. `!TRACK,255,` means no
+  track is detected yet. Use the name only while its id matches the frame's
+  `trackId`. (The radio's `!TRACK` is separate: sent on detection or request.)
+- **Sectors and session laps:** a text line, sent when it changes and once a
+  second:
 
-The phone has its own command path, `handlePhoneCommand()`, which answers only
-`SCHEMA`, on `Serial3`. It cannot request backfill or send race-control
-commands, and replay frames and replies to the pit are not sent to it.
+  `!SECT,<running>,<ref1>,<ref2>,<ref3>,<t1>,<t2>,<t3>,<m1>,<m2>,<m3>,<refLap>,<best>,<optimal>*<CRC>`
+
+  Times are in ms, 0 = none. `running` is the sector being driven, 0 to 2, or 255
+  when no lap is being split. `t` holds this lap's finished sectors and the
+  previous lap's for the rest; the receiver counts the running one up itself, as
+  `lapElapsed` less the finished ones. `m` marks each `t`:
+  2 = faster than the reference it was driven against (in tenths), 1 = the
+  session's fastest, 0 = neither. `ref` sectors are read off the reference
+  profile at the boundaries. `best` and `optimal` (the fastest of each sector,
+  added up) are since power-on or `NEWSESSION` at this track, from laps begun at
+  the line. The
+  CRC is the frame's CRC-16 over everything before the `*`, as 4 hex digits.
+
+- **Car state:** a text line, once a second and as the answer to the logging
+  commands below: `!CAR,<state>,<sessions>,<log file>*<CRC>`. `state` 0 = not logging, 1 =
+  logging, 2 = stopped on request and safe to switch off. `sessions` counts `NEWSESSION`s
+  since power-on. The CRC is as for `!SECT`.
+
+The phone has its own command path, `handlePhoneCommand()`, on `Serial3`. It
+cannot request backfill or send flags or pit calls, and replay frames and replies
+to the pit are not sent to it. Its commands, each ending in a newline:
+
+| Command | Does |
+|---|---|
+| `SCHEMA` | sends the channel list |
+| `LOG 0` | the same as from the pit: closes the log and waits for the card to finish. Nothing else stops. The pit is sent `!LOG,0` |
+| `LOG 1` | the same as from the pit: starts a new log file, unless one is running. The session's bests stay. The pit is sent `!LOG,1,<file>` |
+| `NEWSESSION` | a new log file, and the session's bests cleared; the lap in progress is not counted. Also starts logging if it was stopped. Keeps the reference lap, lap number and calibration. The pit is sent `!LOG,1,<file>`. Opening the file holds up the car's loop, so it is meant for a parked car |
+
+The last three must match exactly, and each ends an SD download in
+progress.

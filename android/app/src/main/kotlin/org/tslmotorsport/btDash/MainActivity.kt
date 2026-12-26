@@ -34,6 +34,7 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import telemetry.CarState
 import telemetry.Channel
 import telemetry.Dash
 import telemetry.DriverView
@@ -48,6 +49,9 @@ class MainActivity : Activity() {
     private lateinit var home: LinearLayout
     private lateinit var homeStatus: TextView
     private lateinit var disconnect: Button
+    private lateinit var newSession: Button
+    private lateinit var logging: Button
+    private var asked: Asked? = null
     private lateinit var back: Button
     private var backCallback: Any? = null                  // OnBackInvokedCallback, Android 13+
     private lateinit var status: TextView
@@ -63,6 +67,11 @@ class MainActivity : Activity() {
     private var shown: Snapshot? = null
     private var stale = true
     private val rate = ArrayDeque<Pair<Long, Long>>()      // (time, frames so far)
+
+    private enum class Command(val line: String) { STOP("LOG 0"), START("LOG 1"), NEW("NEWSESSION") }
+
+    /** A command the car has not confirmed yet; [sessions] is its count when asked. */
+    private class Asked(val what: Command, val sessions: Int, val at: Long)
 
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
@@ -94,6 +103,13 @@ class MainActivity : Activity() {
         }
         homeStatus = TextView(this).apply { textSize = 18f; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(12)) }
         disconnect = button(R.string.disconnect, 14f) { disconnectByHand() }
+        newSession = button(R.string.new_session, 14f) {
+            confirm(R.string.new_session, R.string.new_session_ask, Command.NEW)
+        }
+        logging = button(R.string.stop_logging, 14f) {
+            if (session?.latest?.car?.logging == true) confirm(R.string.stop_logging, R.string.stop_logging_ask, Command.STOP)
+            else command(Command.START)
+        }
         home = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -102,7 +118,7 @@ class MainActivity : Activity() {
             addView(row(dp(110), button(R.string.device, 24f) { askThenListDevices() },
                 button(R.string.demo, 24f) { begin(DemoSession()); open(dash) },
                 button(R.string.dash, 24f) { resumeLastDevice(); open(dash) }))
-            addView(row(dp(52), button(R.string.details, 14f) { resumeLastDevice(); open(details) }, disconnect))
+            addView(row(dp(52), newSession, logging, button(R.string.details, 14f) { resumeLastDevice(); open(details) }, disconnect))
         }
         val left = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -218,6 +234,7 @@ class MainActivity : Activity() {
     private fun end() {
         session?.stop()
         session = null
+        asked = null
         stale = true
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         showIdle()
@@ -240,11 +257,60 @@ class MainActivity : Activity() {
     private fun showDriver(s: Snapshot?) {
         val blinkOn = SystemClock.elapsedRealtime() / 250 % 2 == 0L        // 2 Hz, as the HUD
         val values = s?.frame?.values ?: emptyMap()
-        homeStatus.text = status.text
+        val d = Dash.of(s?.schema, values, stale, s?.track, s?.sectors)
+        d.track?.let { status.append("  \u00B7  $it") }
+        val car = s?.car.takeIf { !stale }
+        homeStatus.text = "${status.text}\n${carText(s, car)}"
         disconnect.isEnabled = session != null
-        dash.show(Dash.of(s?.schema, values, stale), status.text.toString(), !stale, blinkOn)
+        newSession.isEnabled = car != null && asked == null
+        logging.isEnabled = newSession.isEnabled
+        logging.setText(if (car != null && !car.logging) R.string.start_logging else R.string.stop_logging)
+        dash.show(d, status.text.toString(), !stale, blinkOn)
         driver.text = DriverView.lines(s?.schema, values, stale, blinkOn)
             .joinToString("\n") { (label, text) -> label.padEnd(9) + text }
+    }
+
+    private fun carText(s: Snapshot?, car: CarState?) = when {
+        asked != null -> getString(R.string.car_waiting)
+        car == null -> if (!stale && (s?.frames ?: 0) > 30) getString(R.string.car_old) else ""
+        car.stopped -> getString(R.string.car_stopped)
+        car.logging -> getString(R.string.car_logging, car.logFile)
+        else -> getString(R.string.car_not_logging)
+    }
+
+    private fun confirm(title: Int, message: Int, what: Command) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(title) { _, _ -> command(what) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun command(what: Command) {
+        val car = session?.latest?.car
+        if (car == null) { tell(R.string.car_silent); return }
+        asked = Asked(what, car.sessions, SystemClock.elapsedRealtime())
+        session?.command(what.line)
+    }
+
+    /** Says what came of the last command: only the car's own word counts as done. */
+    private fun checkAsked(car: CarState?) {
+        val a = asked ?: return
+        val done = car != null && when (a.what) {
+            Command.STOP -> car.stopped
+            Command.START -> car.logging
+            Command.NEW -> car.sessions != a.sessions
+        }
+        if (!done && SystemClock.elapsedRealtime() - a.at < ANSWER_MS) return
+        asked = null
+        tell(when {
+            !done -> if (a.what == Command.START && car != null) R.string.start_failed else R.string.car_silent
+            a.what == Command.STOP -> R.string.car_stopped
+            a.what == Command.START -> R.string.started
+            car?.logging == true -> R.string.new_session_done
+            else -> R.string.new_session_no_log
+        })
     }
 
     private fun show(s: Snapshot) {
@@ -265,6 +331,7 @@ class MainActivity : Activity() {
             stale -> getString(R.string.no_data, deviceName)
             else -> getString(R.string.connected, deviceName)
         }
+        checkAsked(s.car)
         showDriver(s)
         counters.text = String.format(Locale.US, "%s\n%.1f Hz  age %s  crc %d  missed %d",
             schema, hz, age?.let { String.format(Locale.US, "%.1f s", it) } ?: "-", s.crcRejects, s.missed)
@@ -359,6 +426,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val REFRESH_MS = 100L
+        const val ANSWER_MS = 10_000L           // opening a log can hold the car up for seconds
         const val LAST_DEVICE = "lastDevice"
     }
 }

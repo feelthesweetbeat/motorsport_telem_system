@@ -8,9 +8,11 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import android.os.SystemClock
+import telemetry.CarState
 import telemetry.DemoStream
 import telemetry.Frame
 import telemetry.Schema
+import telemetry.Sectors
 import telemetry.TelemetryStream
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -24,6 +26,7 @@ enum class Link { DEMO, CONNECTING, CONNECTED, RETRYING }
 class Snapshot(
     val link: Link, val schema: Schema?, val frame: Frame?, val frameAt: Long,
     val frames: Long, val crcRejects: Long, val missed: Long, val lastText: String,
+    val track: Pair<Int, String>?, val sectors: Sectors?, val car: CarState?,
 )
 
 /** Every time the screen went blank and came back, newest first. Kept until the app is closed. */
@@ -38,7 +41,7 @@ object Dropouts {
 
 /** A source of telemetry, decoded on its own thread until [stop]. */
 abstract class Session(name: String, private var link: Link) {
-    @Volatile var latest = Snapshot(link, null, null, 0, 0, 0, 0, ""); private set
+    @Volatile var latest = Snapshot(link, null, null, 0, 0, 0, 0, "", null, null, null); private set
     @Volatile protected var stopped = false; private set
 
     private var frame: Frame? = null
@@ -76,6 +79,9 @@ abstract class Session(name: String, private var link: Link) {
 
     protected abstract fun run()
 
+    /** Sends the car a command. Its effect shows in [Snapshot.car], or not at all. */
+    open fun command(line: String) {}
+
     fun start() = thread.start()
 
     open fun stop() {
@@ -96,7 +102,7 @@ abstract class Session(name: String, private var link: Link) {
 
     private fun publish() {
         latest = Snapshot(link, schema, frame, frameAt, stream.frames,
-            stream.crcRejects, stream.missed, lastText)
+            stream.crcRejects, stream.missed, lastText, stream.track, stream.sectors, stream.car)
     }
 
     companion object {
@@ -172,8 +178,20 @@ class BluetoothSession(private val device: BluetoothDevice) : Session("bluetooth
     }
 
     private fun ask(s: BluetoothSocket): Long {
-        s.outputStream.write("SCHEMA\n".toByteArray(Charsets.US_ASCII))
+        send(s, "SCHEMA\n")
         return SystemClock.elapsedRealtime()
+    }
+
+    /** One command at a time, or two could run into each other. */
+    @Synchronized
+    private fun send(s: BluetoothSocket, text: String) = s.outputStream.write(text.toByteArray(Charsets.US_ASCII))
+
+    /** On its own thread, since a write can block. The first newline ends any junk before it. */
+    override fun command(line: String) {
+        val s = socket ?: return
+        Thread {
+            try { send(s, "\n$line\n") } catch (_: IOException) { /* the screen says there was no answer */ }
+        }.start()
     }
 
     private companion object {

@@ -78,8 +78,8 @@ the same 100 kHz it did not happen (`architecture.md`, "IMU bus lock-ups").
 What in `Wire` or the controller causes it is not traced. Consequences:
 
 - After `setup()` the pins belong to `softI2cTake()`. Any `Wire` use on 20/21
-  must call `Wire.begin()` first and `softI2cTake()` after, as `imuRecover()`
-  and `mpuShutdown()` do.
+  must call `Wire.begin()` first and `softI2cTake()` after, as
+  `imuRecover()` does.
 - **The HUD no longer works on 20/21**, only on `Wire1`; the boot log says so
   if it finds one there.
 - The MPU still refuses (NACKs) about 20 transfers an hour, cause unknown. Each is

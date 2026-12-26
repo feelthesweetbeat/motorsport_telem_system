@@ -29,6 +29,7 @@ class DemoStream {
         Ch("fixQual", 0, 1, "") { 1.0 },
         Ch("numSats", 0, 1, "") { 9.0 },
         Ch("lapCount", 2, 1, "") { (it / 88).toInt().toDouble() },
+        Ch("trackId", 0, 1, "") { if (it >= 5) 0.0 else 255.0 },
         Ch("lapElapsed", 4, 1000, "s") { it % 88 },
         Ch("fusedAccLong", 1, 500, "m/s2") { 5 * cos(it / 5) },
         Ch("fusedAccLat", 1, 500, "m/s2") { 9 * sin(it / 3) },
@@ -78,7 +79,24 @@ class DemoStream {
 
         if (k % 70 == 50) return ByteArray(0)                // lost
         if (k % 50 == 37) frame[22] = (frame[22].toInt() xor 0x10).toByte()   // damaged
-        return if (k % 100 == 5) "!DEMO,$k\n".toByteArray() + frame else frame
+        return when {
+            k % 100 == 5 -> "!DEMO,$k\n".toByteArray() + frame
+            k % 10 == 3 || k % 10 == 8 -> frame + sectors(t)
+            k % 10 == 1 -> frame + (if (t >= 5) "!TRACK,0,Laguna Seca\n" else "!TRACK,255,\n").toByteArray()
+            else -> frame
+        }
+    }
+
+    /** Laps of 88 s, split at 30 and 62 s; from the second lap on there is a previous one. */
+    private fun sectors(t: Double): ByteArray {
+        val lap = t % 88
+        val running = if (lap < 30) 0 else if (lap < 62) 1 else 2
+        val again = t >= 88
+        val times = listOf(30000, 32000, 26000).mapIndexed { i, ms -> if (again || i < running) ms else 0 }
+        val marks = listOf(2, 0, 1).mapIndexed { i, m -> if (times[i] > 0) m else 0 }
+        val body = "!SECT,$running,30400,31700,26000,${times.joinToString(",")},${marks.joinToString(",")},88100," +
+            if (again) "88000,88000" else "0,0"
+        return "$body*${"%04X".format(crc16(body.toByteArray()))}\n".toByteArray()
     }
 
     private fun ByteArrayOutputStream.le(v: Long, n: Int) = repeat(n) { write((v ushr (8 * it)).toInt() and 0xFF) }

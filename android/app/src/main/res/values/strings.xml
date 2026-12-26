@@ -22,5 +22,21 @@
     <string name="bluetooth_off">Bluetooth is off. Turn it on in Android\'s settings.</string>
     <string name="none_paired">Nothing is paired. Pair the relay in Android\'s Bluetooth settings first.</string>
     <string name="no_permission">Allow \"Nearby devices\" for this app to see paired devices.</string>
+    <string name="new_session">New session</string>
+    <string name="new_session_ask">Starts a new log file and clears this session\'s best lap, best sectors and optimal. The reference lap stays.\n\nDo this parked: the car stops recording for a few seconds.</string>
+    <string name="new_session_done">New session started</string>
+    <string name="new_session_no_log">New session started, but the car is NOT logging. Check its SD card.</string>
+    <string name="stop_logging">Stop logging</string>
+    <string name="stop_logging_ask">Closes the log file, so the power can be cut without damaging it. Everything else keeps running.</string>
+    <string name="start_logging">Start logging</string>
+    <string name="started">Logging started</string>
+    <string name="start_failed">The car did not start logging. Check its SD card.</string>
+    <string name="car_waiting">Waiting for the car\u2026</string>
+    <string name="car_logging">Logging to %1$s</string>
+    <string name="car_not_logging">NOT LOGGING</string>
+    <string name="car_stopped">Logging stopped. Safe to switch off.</string>
+    <string name="car_old">This car\'s firmware is too old for New session and Stop logging</string>
+    <string name="car_silent">The car did not confirm. Check the status and try again.</string>
+    <string name="cancel">Cancel</string>
     <string name="close">Close</string>
 </resources>

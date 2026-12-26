@@ -1060,7 +1060,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
     # Must match the *_CMD defines in tsl_daq_tlm_hud.ino.
     CMD_GREEN, CMD_YELLOW, CMD_RED = "G", "Y", "R"
     CMD_PIT, CMD_PIT_CLEAR = "P", "C"
-    # The car still understands 'X' (close the log and quiesce the IMU
+    # The car still understands 'X' (close the log
     # before power-off), but it is no longer on a button: that slot now
     # starts and stops logging, which is what gets used every session.
 
