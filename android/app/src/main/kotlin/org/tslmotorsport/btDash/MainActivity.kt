@@ -114,6 +114,9 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             addView(TextView(context).apply { setText(R.string.app_name); textSize = 28f; gravity = Gravity.CENTER })
+            addView(TextView(context).apply {
+                text = getString(R.string.version, version); textSize = 12f; alpha = 0.6f; gravity = Gravity.CENTER
+            })
             addView(homeStatus)
             addView(row(dp(110), button(R.string.device, 24f) { askThenListDevices() },
                 button(R.string.demo, 24f) { begin(DemoSession()); open(dash) },
