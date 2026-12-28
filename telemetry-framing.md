@@ -300,8 +300,8 @@ byte-for-byte copy):
   2 = faster than the reference it was driven against (in tenths), 1 = the
   session's fastest, 0 = neither. `ref` sectors are read off the reference
   profile at the boundaries. `best` and `optimal` (the fastest of each sector,
-  added up) are since power-on or `NEWSESSION` at this track, from laps begun at
-  the line. The
+  added up) are since power-on or `NEWSESSION` at this track, from laps
+  that may be a record (`lap-counting.md`). The
   CRC is the frame's CRC-16 over everything before the `*`, as 4 hex digits.
 
 - **Car state:** a text line, once a second and as the answer to the logging

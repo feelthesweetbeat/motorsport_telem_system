@@ -10,6 +10,32 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## Laps are counted generously, records are strict
+
+**2026-12-27 · Status: implemented, flashed; replayed over every log, not yet driven**
+
+TLM043 missed two laps because the car crossed the line at 1.5 mph, under the
+3 mph gate. The gate was there for parked noise, yet did not stop it: in
+December's TLM002 the car made 33.8 s and 15.083 s "laps" its reference. The project owner's
+rules:
+
+- **The pit box may be on the start/finish line.** Parked noise there must not
+  make laps, and a real crossing under 3 mph must count.
+- **An extra lap is better than a missed one.**
+- **The driver sees the time on crossing the line.** That rules out waiting for
+  the car to be some metres past it.
+- **Stopping short of the line and switching off is not a lap.**
+
+So a crossing at any speed counts once the car has been 100 m from the line both
+ways round. Separately, only a full lap crossed at 5 mph or more at both ends may
+become the reference or a session best. An automatic track detection can be
+replaced by the opposite direction until a full lap is done. Exact logic and
+tests: `lap-counting.md`.
+
+Rejected: keeping a speed gate (loses real laps), confirming a crossing some
+metres past the line (parked position wanders 3-10 m, and it delays the time),
+and counting a stop just short of the line.
+
 ## The phone may stop and start logging, and start a new session
 
 **2026-12-25 · Status: implemented, flashed; stop and start tested over the radio, not yet from a phone**

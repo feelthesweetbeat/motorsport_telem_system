@@ -48,13 +48,10 @@ from mapview import (ATTRIBUTION as MAP_ATTRIBUTION, MapView,
                      lonlat_to_meters, lonlat_to_meters_array,
                      meters_to_lonlat)
 
-# The firmware's own gates, from tsl_daq_tlm_hud.ino. Duplicated deliberately
-# rather than guessed: the whole point of the verifier is to answer "what will
-# the CAR do", so it has to use the car's numbers.
-LAP_MIN_SPEED_MPH = 3.0
-LAP_ARM_METRES = 100.0
-LAP_MIN_SECONDS = 15.0
-MPH_TO_MS = 0.44704
+# The firmware's own floor. The rest of its gates are in
+# laptiming.start_line_events: the whole point of the verifier is to answer
+# "what will the CAR do", so it has to use the car's rules.
+LAP_MIN_SECONDS = lt.MIN_LAP_SECONDS
 
 # CTRK_MAX_POINTS in the sketch: the resident centreline's arrays, which an
 # upload now stages into. 5200 covers every venue in gui/tracks at the native
@@ -211,13 +208,10 @@ class TrackLine:
         return TrackLine(self.lat, self.lon, self.heading, self.half_width)
 
 
-def find_crossings(t, lats, lons, speed_mph, line, dist_m=None):
-    """Every crossing the FIRMWARE would fire on, with its interpolated instant.
+def find_crossings(t, lats, lons, speed_mph, line, dist_m=None, length=None):
+    """Every crossing the FIRMWARE would act on, with its interpolated instant.
 
-    A transcription of lapEngine()'s loop, including the pieces that are easy to
-    forget and change the answer: the LAP_ARM_METRES latch that stops one
-    wandering fix counting twice, the speed gate, and the crossing-instant
-    interpolation between the bracketing fixes.
+    The line's geometry, then laptiming.start_line_events for the car's rules.
 
     Only rows where the position actually CHANGED are stepped, because the car
     runs this once per GPS fix and the log is written at twice the fix rate - a
@@ -225,7 +219,8 @@ def find_crossings(t, lats, lons, speed_mph, line, dist_m=None):
     remove and so understate it.
 
     Returns a list of dicts: index, time (interpolated, s), lateral, heading of
-    travel there, and whether the arm latch was set.
+    travel there, whether it completes a lap (`armed`), and whether that lap
+    could be a best (`record`).
     """
     lats = np.asarray(lats, float)
     lons = np.asarray(lons, float)
@@ -236,47 +231,39 @@ def find_crossings(t, lats, lons, speed_mph, line, dist_m=None):
     moved = np.ones(len(lats), bool)
     moved[1:] = (lats[1:] != lats[:-1]) | (lons[1:] != lons[:-1])
     idx = np.flatnonzero(ok & moved)
+    if len(idx) < 2:
+        return []
+
+    t = np.asarray(t, float)
+    dist = None if dist_m is None else np.asarray(dist_m, float)[idx]
+    events = lt.start_line_events(
+        t[idx], along[idx], np.abs(lateral[idx]) < line.half_width,
+        speed_mph[idx], dist, None if dist is None else length,
+        far=np.hypot(along[idx], lateral[idx]) > lt.ARM_METRES)
 
     m_lat, m_lon = metres_per_degree(line.lat)
     out = []
-    prev = None
-    dist = 0.0
-    armed = False
-    for k in idx:
-        v = speed_mph[k]
-        if prev is not None:
-            if dist_m is not None and np.isfinite(dist_m[k]):
-                dist = float(dist_m[k])
-            else:
-                dt = t[k] - t[prev]
-                if 0.0 < dt < 2.0 and v > LAP_MIN_SPEED_MPH:
-                    dist += v * MPH_TO_MS * dt
-            if not armed and dist > LAP_ARM_METRES:
-                armed = True
-            if (along[prev] < 0.0 <= along[k]
-                    and abs(lateral[k]) < line.half_width
-                    and v > LAP_MIN_SPEED_MPH):
-                span = along[k] - along[prev]
-                f = min(max(-along[prev] / span, 0.0), 1.0) if span > 1e-6 else 0.0
-                # Heading of travel AT the crossing, over a window wide enough
-                # to be a direction rather than one fix of noise.
-                a = max(0, k - 20)
-                b = min(len(lats) - 1, k + 20)
-                de = (lons[b] - lons[a]) * m_lon
-                dn = (lats[b] - lats[a]) * m_lat
-                out.append({
-                    "i": int(k),
-                    "t": float(t[prev] + f * (t[k] - t[prev])),
-                    "t_snapped": float(t[k]),
-                    "lateral": float(lateral[k]),
-                    "heading": math.degrees(math.atan2(de, dn)) % 360.0,
-                    "armed": bool(armed),
-                    "lat": float(lats[k]),
-                    "lon": float(lons[k]),
-                })
-                dist = 0.0
-                armed = False
-        prev = k
+    was_clean = False
+    for e in events:
+        k = int(idx[e["k"]])
+        # Heading of travel AT the crossing, over a window wide enough to be a
+        # direction rather than one fix of noise.
+        a = max(0, k - 20)
+        b = min(len(lats) - 1, k + 20)
+        de = (lons[b] - lons[a]) * m_lon
+        dn = (lats[b] - lats[a]) * m_lat
+        out.append({
+            "i": k,
+            "t": e["t"],
+            "t_snapped": float(t[k]),
+            "lateral": float(lateral[k]),
+            "heading": math.degrees(math.atan2(de, dn)) % 360.0,
+            "armed": e["lap"],
+            "record": e["lap"] and e["full"] and e["clean"] and was_clean,
+            "lat": float(lats[k]),
+            "lon": float(lons[k]),
+        })
+        was_clean = e["clean"]
     return out
 
 
@@ -1247,7 +1234,8 @@ class TrackEditor(QtWidgets.QWidget):
             x, y = self.track.enu(self.lat, self.lon)
             dist, _lat, _ok = lt.project(self.track, x, y)
         self.cross = find_crossings(self.t, self.lat, self.lon, self.speed,
-                                    self.line, dist)
+                                    self.line, dist,
+                                    self.track.length if self.track else None)
         self.laps = laps_from_crossings(self.cross)
         self._log("")
         self._log("crossings the firmware would fire on: %d -> %d timed laps"
@@ -1256,11 +1244,14 @@ class TrackEditor(QtWidgets.QWidget):
             tt = np.array([l["time"] for l in self.laps])
             sn = np.array([l["time_snapped"] for l in self.laps])
             for i, l in enumerate(self.laps):
-                self._log("  lap %2d  %s   |lateral| %.1f m   bearing %.1f deg"
+                self._log("  lap %2d  %s   |lateral| %.1f m   bearing %.1f deg%s"
                           % (i + 1, lt.format_time(l["time"]),
-                             abs(l["to"]["lateral"]), l["to"]["heading"]))
+                             abs(l["to"]["lateral"]), l["to"]["heading"],
+                             "" if l["to"]["record"]
+                             else "   counted, cannot be a best"))
+            fast = [l["time"] for l in self.laps if l["to"]["record"]]
             self._log("  best %s, spread %.3f s, sd %.3f s"
-                      % (lt.format_time(float(tt.min())),
+                      % (lt.format_time(min(fast)) if fast else "-",
                          float(tt.max() - tt.min()), float(tt.std())))
             # The gain from interpolating the crossing instant, on these laps.
             self._log("  interpolating the crossing instant moved these laps "
@@ -1727,7 +1718,9 @@ class TrackEditor(QtWidgets.QWidget):
                 x, y = self.track.enu(self.lat, self.lon)
                 dist = lt.project(self.track, x, y)[0]
             self.cross = find_crossings(self.t, self.lat, self.lon,
-                                        self.speed, self.line, dist)
+                                        self.speed, self.line, dist,
+                                        self.track.length if self.track
+                                        else None)
             self.laps = laps_from_crossings(self.cross)
             self._log("  %s" % os.path.basename(self.path or "the log"))
             self._log("  %d crossings would fire, giving %d timed laps"
@@ -1761,8 +1754,8 @@ class TrackEditor(QtWidgets.QWidget):
                              "(%.1f deg here)" % hdg)
                     else:
                         fail("the trace reaches the line but no crossing "
-                             "fired - most likely it never got above the "
-                             "car's 3 mph gate there",
+                             "fired - most likely it only crossed at "
+                             "walking pace and never pulled away",
                              "check the log actually drove past at speed")
             else:
                 hs = np.array([c["heading"] for c in self.cross])
@@ -1804,8 +1797,9 @@ class TrackEditor(QtWidgets.QWidget):
 
             if self.laps:
                 tt = np.array([l["time"] for l in self.laps])
+                fast = [l["time"] for l in self.laps if l["to"]["record"]]
                 ok_("laps: best %s, median %s, sd %.3f s"
-                    % (lt.format_time(float(tt.min())),
+                    % (lt.format_time(min(fast)) if fast else "-",
                        lt.format_time(float(np.median(tt))),
                        float(tt.std())))
             elif self.cross:

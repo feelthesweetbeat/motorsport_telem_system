@@ -461,8 +461,9 @@ They live in `BEST.DAT` with the reference, so they belong to the track the same
 way it does and survive a power cycle with it. `BEST_MAGIC` went BL02 -> BL03
 for the struct change.
 
-The car emits `!LAP,<n>,<lapMs>,<s1>,<s2>,<s3>` as each lap completes, every
-field in **milliseconds** - which is the thousandth of a second the pit wall
+The car emits `!LAP,<n>,<lapMs>,<s1>,<s2>,<s3>,<record>` as each lap completes
+(`record` 0: counted, but cannot be a best; `lap-counting.md`), every
+time in **milliseconds** - which is the thousandth of a second the pit wall
 wanted and what `millis()` gives natively. The lap time is taken straight from
 the clock rather than via `lapElapsedS`, which has already lost precision
 through a float.
@@ -1449,11 +1450,12 @@ lateral = -E cos(h) + N sin(h)      distance ALONG the line from the marker
 cos h)`. The crossing test is then
 
 ```
-along_prev < 0 <= along   and   |lateral| < halfWidth   and   speed > 3 mph
+along_prev < 0 <= along   and   |lateral| < halfWidth
 ```
 
-plus the `LAP_ARM_METRES` latch - the car must get 100 m from the line before
-another crossing can complete a lap - and the `LAP_MIN_SECONDS` floor.
+What a crossing then does - when it counts a lap, and when that lap may be the
+reference - is in `lap-counting.md`. There was a `speed > 3 mph` gate here until
+2026-12-27; it lost real laps and did not stop false ones.
 
 ### 10.2 `headingDeg` is the direction of TRAVEL, and it fails silently
 
@@ -3001,6 +3003,10 @@ oval traced in becomes 1453 points at 1.00 m and 1452.63 m round against the
 reproduce it to 0.140 m, and nothing is written to disk until "Save track".
 
 ### Two lap detectors, and the four reasons they disagreed (2026-10-18)
+
+*Since 2026-12-27 both detectors take their rules from
+`laptiming.start_line_events()`, so the arming and speed-gate details below are
+history. The current rules are in `lap-counting.md`.*
 
 TLM002 showed **2 laps in Lap Analysis and 3 in the Track Editor** - 1:31,
 1:34, 1:34. Reproduced on the first try, and it was not one bug but four.

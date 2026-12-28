@@ -1047,13 +1047,14 @@ class EstimatorSetup(QtWidgets.QWidget):
             return [("laps", "no track matches this log", "-", "-")]
         _med, name, trk = best
 
-        mv = None if speed is None else np.asarray(speed) > lt.MIN_SPEED_MPH
+        mph = None if speed is None else np.asarray(speed, float)
 
         def laps_of(tt, la_, lo_, sel):
             px, py = trk.enu(la_, lo_)
-            s, _lateral, ok = lt.project(trk, px, py)
+            s, lateral, ok = lt.project(trk, px, py)
             return lt.find_laps(tt[ok], s[ok], trk,
-                                moving=None if mv is None else mv[sel][ok])
+                                speed_mph=None if mph is None
+                                else mph[sel][ok], lateral=lateral[ok])
 
         raw = laps_of(t[valid], lat[valid], lon[valid], valid)
         phi = math.radians(olat)

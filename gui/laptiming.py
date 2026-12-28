@@ -24,10 +24,9 @@ Editor emulates that, because its job is to predict what the car will do. Two
 different detectors on one lap is fine, and they agree to 0.06 s on every log
 in sample_logs; what is not fine is the two disagreeing about how many laps
 there were, which they did until the GATES were matched to the firmware's:
-ARM_METRES (LAP_ARM_METRES), MIN_LAP_SECONDS (LAP_MIN_SECONDS) and MIN_SPEED_MPH
-(LAP_MIN_SPEED_MPH), including the exemption for the crossing that identifies
-the venue. Change one of those and change it in lapEngine() too, or the pit
-wall and the car will tell the driver different things.
+start_line_events() below holds them, for both tabs. Change it and change
+lapEngine() too, or the pit wall and the car will tell the driver different
+things. The rules are written out in lap-counting.md.
 """
 
 import datetime
@@ -323,23 +322,111 @@ def project(track, px, py, window_m=None):
 ARM_METRES = 100.0          # the firmware's LAP_ARM_METRES
 MIN_LAP_SECONDS = 15.0      # ...and its LAP_MIN_SECONDS
 MIN_SPEED_MPH = 3.0         # ...and its LAP_MIN_SPEED_MPH
+RECORD_MPH = 5.0            # ...and its LAP_RECORD_MPH
+FIX_GAP_S = 2.0             # ...and its LAP_FIX_GAP_MS
+CROSS_GAP_S = 0.5           # ...and its LAP_CROSS_GAP_MS
 
 
-def crossings(t, s, length, threshold, min_gap_s=5.0, arm_m=ARM_METRES,
-              moving=None):
+def start_line_events(t, along, within, speed_mph, dist, length, far=None):
+    """The car's start/finish rules (lapEngine), for both lap detectors.
+
+    One entry per fix: `along` is the distance past the line, `within` whether
+    the car is inside its half-width, `dist` the distance into the lap and
+    `length` the lap's (None without a centreline, when `dist` is only distance
+    covered). `far` marks fixes more than ARM_METRES from the line in a
+    straight line. `speed_mph` None means unknown: every crossing is then taken
+    as a fast one.
+
+    The pit box can sit on the line and a parked car's position wanders 3-10 m,
+    so a crossing COUNTS, at any speed, only once the car has been ARM_METRES
+    from the line both ways round - or has lost its fix while driving. Whether
+    the lap may be a best is a separate and stricter question; `clean` and
+    `full` answer it.
+
+    Returns a list of dicts: `k` (the fix after the crossing), `t`
+    (interpolated), `lap` (it completes a lap, rather than starting the clock),
+    `clean` (fast enough to time a record) and `full` (the lap it ends went all
+    the way round).
+    """
+    known = speed_mph is not None
+    out = []
+    started = armed = at_line = lost = settled = False
+    seen = 0
+    pend = None
+    travelled = 0.0
+
+    def begin(k, tc, lap, clean, full):
+        nonlocal started, armed, at_line, lost, seen, pend, travelled
+        out.append({"k": k, "t": float(tc), "lap": lap, "clean": clean,
+                    "full": full})
+        started, at_line = True, True
+        armed = lost = False
+        seen, pend, travelled = 0, None, 0.0
+
+    for k in range(1, len(t)):
+        dt = t[k] - t[k - 1]
+        v = float(speed_mph[k]) if known else math.inf
+        v0 = float(speed_mph[k - 1]) if known else math.inf
+        if known and dt > FIX_GAP_S and max(v, v0) >= RECORD_MPH:
+            lost = armed = True
+            at_line = False
+        if length is None:
+            if known and 0.0 < dt < 2.0 and v > MIN_SPEED_MPH:
+                travelled += v * 0.44704 * dt
+            if travelled > ARM_METRES:
+                armed, at_line = True, False
+        elif math.isfinite(dist[k]):
+            d = dist[k]
+            if at_line and d > length - ARM_METRES:
+                d = 0.0                  # drifted back over the line
+            if ARM_METRES < d < length - ARM_METRES:
+                armed, at_line = True, False
+            part = d / length
+            if 0.20 < part < 0.45:
+                seen |= 1
+            if 0.55 < part < 0.80 and seen & 1:
+                seen |= 2
+        if far is not None and far[k] and started:
+            armed, at_line = True, False
+
+        a, b = along[k - 1], along[k]
+        crossed = a < 0.0 <= b and bool(within[k])
+        tc = t[k - 1] + (-a / (b - a)) * dt if crossed else None
+        clean = v >= RECORD_MPH and dt <= CROSS_GAP_S
+        if not started:
+            if crossed:
+                pend = tc
+            elif b < 0.0:
+                pend = None
+            if crossed and v > MIN_SPEED_MPH:
+                begin(k, tc, False, clean, False)
+            elif (pend is not None and not crossed and within[k]
+                  and a < b < 50.0 and v >= RECORD_MPH):
+                begin(k, pend, False, False, False)      # pulled away
+        elif crossed:
+            full = (seen == 3) if length is not None else not lost
+            if armed:
+                tooshort = tc - out[-1]["t"] < MIN_LAP_SECONDS
+                settled = settled or (full and not tooshort)
+                begin(k, tc, True, clean, full)
+            elif not settled:
+                begin(k, tc, False, clean, False)
+    return out
+
+
+def crossings(t, s, length, threshold, min_gap_s=5.0, arm_m=ARM_METRES):
     """Interpolated times at which `s` crosses `threshold` travelling forward.
 
-    Works on the signed distance to the threshold, wrapped into [-L/2, +L/2), so
-    the start/finish line is not a special case. A crossing is a sign change from
-    negative to positive; the exact instant is linearly interpolated, which is
-    what buys the accuracy (see the module docstring).
+    For sector boundaries; the start/finish line has start_line_events() above.
 
-    `moving` is the car's speed gate (speedMph > MIN_SPEED_MPH) as a mask. Given
-    it, the FIRST crossing needs no arming - which is exactly what the firmware
-    does, because that crossing is the one that identifies the venue and starts
-    the lap clock (trackId == TRACK_NONE in lapEngine). Without it the first
-    crossing has to be armed like any other, since a car parked on the line and
-    jittering across it would otherwise open a lap that was never driven.
+    Works on the signed distance to the threshold, wrapped into [-L/2, +L/2). A
+    crossing is a sign change from negative to positive; the exact instant is
+    linearly interpolated, which is what buys the accuracy (see the module
+    docstring).
+
+    A crossing needs `arm_m` of forward progress since the last one. Progress
+    is the wrapped difference, so jitter about the threshold cancels instead of
+    accumulating and a parked car never arms itself.
     """
     t = np.asarray(t, float)
     s = np.asarray(s, float)
@@ -347,95 +434,77 @@ def crossings(t, s, length, threshold, min_gap_s=5.0, arm_m=ARM_METRES,
     if ok.sum() < 2:
         return []
     ti, si = t[ok], s[ok]
-    mv = None
-    if moving is not None:
-        mv = np.asarray(moving, bool)[ok]
-
     d = ((si - threshold + length / 2.0) % length) - length / 2.0
-
-    # Arming hysteresis, not just a time gap. Position noise makes `s` jitter
-    # back and forth across the threshold, so a single pass can register
-    # several crossings; a time gap alone keeps whichever came first, which can
-    # be the wrong one and shifts every subsequent lap boundary.
-    #
-    # This is the firmware's `lapArmed` (lapEngine), state for state: it arms
-    # on LAP_ARM_METRES of travel since the last crossing, the crossing that
-    # identifies the venue arms it outright, and a crossing that was acted on
-    # leaves it disarmed. What used to be here was a quarter of a lap of `d`
-    # instead, which looks similar and is not: a session that begins within a
-    # quarter lap BEFORE the line starts unarmed and its first crossing is
-    # thrown away. That is every session, because the line is where you park -
-    # Lap Analysis came up a lap short of both the car and the Track Editor on
-    # nine logs out of ten, with every lap NUMBER one out as well (2 laps
-    # against 3 on TLM002, which is how this was found).
-    #
-    # Progress is the wrapped difference of `d`, so jitter about the threshold
-    # cancels instead of accumulating and a parked car never arms itself.
     step = ((np.diff(d) + length / 2.0) % length) - length / 2.0
     prog = np.concatenate([[0.0], np.cumsum(step)])
     out = []
     base = 0.0                     # progress at the last crossing
     armed = False
-    first = mv is not None         # only the speed gate makes the exemption
-    last_t = -np.inf               # safe; see the docstring
+    last_t = -np.inf
     for k in range(len(d) - 1):
         d1, d2 = d[k], d[k + 1]
         if prog[k] - base >= arm_m:
             armed = True
-        if mv is not None and not mv[k + 1]:
-            continue               # the car's LAP_MIN_SPEED_MPH gate
-        if not (armed or first):
+        if not armed:
             continue
         if d1 < 0 <= d2 and (d2 - d1) < length / 4.0:
             # (d2 - d1) guards against the wrap artefact at the far side
-            frac = -d1 / (d2 - d1) if (d2 - d1) else 0.0
-            tc = ti[k] + frac * (ti[k + 1] - ti[k])
+            tc = ti[k] + -d1 / (d2 - d1) * (ti[k + 1] - ti[k])
             if tc - last_t >= min_gap_s:
                 out.append(float(tc))
                 last_t = tc
                 base = prog[k]
-                # The venue-identifying crossing leaves the car ARMED - it sets
-                # lapArmed and zeroes lapDistM - so the one after it needs no
-                # travel at all. That is not a detail: TLM004 crosses the line
-                # twice 8 s apart, and the car times its first lap from the
-                # SECOND of them (1:21.12, not 1:29.11).
-                armed = first
-                first = False
+                armed = False
     return out
 
 
-def find_laps(t, s, track, min_lap_s=MIN_LAP_SECONDS, moving=None):
+def find_laps(t, s, track, min_lap_s=MIN_LAP_SECONDS, speed_mph=None,
+              lateral=None):
     """Split a session into laps with sector splits.
 
     Returns a list of dicts: number, t_start, t_end, lap_time, sectors[],
     and whether every sector was actually crossed (a lap that re-joins mid-way,
     e.g. out of the pits, is marked incomplete rather than reported as a fast
-    lap, which is the classic way bogus records appear).
+    lap, which is the classic way bogus records appear). `record` says whether
+    the car would let the lap be a best, and `sector_ok` the same per sector.
+
+    `lateral` is the offset project() returns; with it, a pass outside the
+    line's half-width (the paddock, a distant pit lane) is not a crossing.
 
     `min_lap_s` is the car's LAP_MIN_SECONDS, so a boundary this tab accepts is
     one the car would have accepted. It was 10 s here and 15 s in the firmware
     and the Track Editor, which is a disagreement waiting for a short lap to
     expose it.
     """
-    # The time gap here is only a belt against position jitter re-crossing
-    # the line within one pass; the 100 m arming inside crossings() is the real
-    # guard, and the lap floor is applied below, where it can restart the clock
-    # the way the car does.
-    starts = crossings(t, s, track.length, 0.0, min_gap_s=2.0, moving=moving)
+    t = np.asarray(t, float)
+    s = np.asarray(s, float)
+    ok = np.isfinite(s) & np.isfinite(t)
+    if ok.sum() < 2:
+        return []
+    L = track.length
+    along = ((s[ok] + L / 2.0) % L) - L / 2.0
+    # The far side of the lap wraps from +L/2 to -L/2; only near the line is a
+    # change of sign a crossing.
+    near = np.abs(along) < L / 4.0
+    near[1:] &= near[:-1].copy()
+    if lateral is not None and track.start_finish:
+        near &= (np.abs(np.asarray(lateral, float)[ok])
+                 < track.start_finish["half_width_m"])
+    v = None if speed_mph is None else np.nan_to_num(
+        np.asarray(speed_mph, float)[ok])
+    starts = start_line_events(t[ok], along, near, v, s[ok] % L, L)
     if len(starts) < 2:
         return []
 
-    # Sector boundaries get no first-crossing exemption: a sector time only
-    # means anything between two start/finish crossings, and the exemption
-    # exists for the one crossing that starts the session's first lap.
     sector_bounds = list(track.sectors[1:]) or []
     sector_times = {b: crossings(t, s, track.length, b, min_gap_s=min_lap_s)
                     for b in sector_bounds}
 
     laps = []
-    t0 = starts[0]
-    for t1 in starts[1:]:
-        if t1 - t0 < min_lap_s:
+    e0 = starts[0]
+    for e1 in starts[1:]:
+        t0, t1 = e0["t"], e1["t"]
+        if not e1["lap"] or t1 - t0 < min_lap_s:
             # Too short to be a lap: two crossings in one pass over the line,
             # or a line placed where the circuit crosses itself. The car throws
             # the LAP away and restarts its clock anyway - lapComplete() sets
@@ -443,7 +512,7 @@ def find_laps(t, s, track, min_lap_s=MIN_LAP_SECONDS, moving=None):
             # HERE, not from the crossing before it. Keeping the older crossing
             # made Lap Analysis call TLM004's first lap 1:29.110 where the car
             # and the Track Editor both say 1:21.12.
-            t0 = t1
+            e0 = e1
             continue
         marks = [t0]
         complete = True
@@ -463,8 +532,13 @@ def find_laps(t, s, track, min_lap_s=MIN_LAP_SECONDS, moving=None):
             "lap_time": t1 - t0,
             "sectors": secs,
             "complete": complete,
+            "record": e0["clean"] and e1["clean"] and e1["full"],
+            "sector_ok": [e1["full"]
+                          and (j > 0 or e0["clean"])
+                          and (j < len(marks) - 2 or e1["clean"])
+                          for j in range(len(marks) - 1)] if complete else [],
         })
-        t0 = t1
+        e0 = e1
     return laps
 
 

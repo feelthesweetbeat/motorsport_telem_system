@@ -31,7 +31,7 @@ import serial
 import serialport
 import serial.tools.list_ports
 import xbee_config
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 import laptiming as lt
 import paths
@@ -1243,13 +1243,16 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         """Rebuild the lap table, newest at the bottom, best lap in bold."""
         nums = sorted(self.lap_rows)
         self.lap_table.setRowCount(len(nums))
-        times = [self.lap_rows[n][0] for n in nums if self.lap_rows[n][0] > 0]
+        # Only laps the car would let be a best: a crossing at walking pace can
+        # time a lap seconds out.
+        good = [n for n in nums if self.lap_rows[n][4]]
+        times = [self.lap_rows[n][0] for n in good if self.lap_rows[n][0] > 0]
         best = min(times) if times else None
         # Best sector times too: the sum of them is the theoretical best lap,
         # which is the number that tells a driver where the time actually is.
         bestsec = []
         for c in range(1, 4):
-            vals = [self.lap_rows[n][c] for n in nums if self.lap_rows[n][c] > 0]
+            vals = [self.lap_rows[n][c] for n in good if self.lap_rows[n][c] > 0]
             bestsec.append(min(vals) if vals else None)
         for r, n in enumerate(nums):
             v = self.lap_rows[n]
@@ -1257,9 +1260,14 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             for c, text in enumerate(cells):
                 it = QtWidgets.QTableWidgetItem(text)
                 it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                mark = ((c == 1 and best is not None and v[0] == best)
-                        or (1 <= c - 1 <= 3 and bestsec[c - 2] is not None
-                            and v[c - 1] == bestsec[c - 2] and v[c - 1] > 0))
+                if not v[4]:
+                    it.setForeground(QtGui.QBrush(QtGui.QColor("#888")))
+                    it.setToolTip("Counted, but not timed well enough to be a "
+                                  "best: slow over the line, or not a full lap")
+                mark = v[4] and ((c == 1 and best is not None and v[0] == best)
+                                 or (1 <= c - 1 <= 3 and bestsec[c - 2] is not None
+                                     and v[c - 1] == bestsec[c - 2]
+                                     and v[c - 1] > 0))
                 if mark:
                     f = it.font()
                     f.setBold(True)
@@ -1898,8 +1906,10 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             self.status_bar.showMessage(text, 6000)
             return
         if text.startswith("!LAP,") or text.startswith("!LAPREC,"):
-            # "!LAP,n,lapMs,s1,s2,s3" - pushed as a lap completes, and replayed
-            # by the "LAPS" command as !LAPREC. Every field is milliseconds.
+            # "!LAP,n,lapMs,s1,s2,s3,record" - pushed as a lap completes, and
+            # replayed by the "LAPS" command as !LAPREC. Times are milliseconds;
+            # record is 0 for a lap that counts but cannot be a best. Absent
+            # from firmware before 2026-12-27.
             f = text.split(",")
             try:
                 n = int(f[1])
@@ -1908,6 +1918,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
                 return
             while len(vals) < 4:
                 vals.append(0)
+            vals.append(0 if len(f) > 6 and f[6].strip() == "0" else 1)
             self.lap_rows[n] = vals
             self._fill_lap_table()
             if text.startswith("!LAP,"):
@@ -2200,7 +2211,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
             QtWidgets.QAbstractItemView.SelectRows)
         self.lap_table.verticalHeader().setVisible(False)
         lap_v.addWidget(self.lap_table, 1)
-        self.lap_rows = {}          # lap number -> [lapMs, s1, s2, s3]
+        self.lap_rows = {}          # number -> [lapMs, s1, s2, s3, record]
         self.car_sectors = None     # boundaries in metres, as the car has them
 
         # Controls | Channels | (map + plots) | Laps, every boundary draggable.

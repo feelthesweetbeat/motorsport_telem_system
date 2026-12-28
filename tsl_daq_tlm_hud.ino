@@ -4020,6 +4020,12 @@ static void handleCalCommand(const char* line) {
 #define REF_MAX_POINTS      600    // 6 km of track at REF_STEP_M
 #define LAP_MIN_SECONDS    15.0f   // ignore a "lap" shorter than this
 #define LAP_ARM_METRES    100.0f   // must get this far from the line to re-arm
+// A lap may set the reference or a session best only if the car crossed the
+// line at least this fast at both ends: 1 m of position error is 0.45 s here
+// and 1.5 s at 1.5 mph. Slower laps are still counted.
+#define LAP_RECORD_MPH      5.0f
+#define LAP_FIX_GAP_MS     2000    // this long without a fix: position lost
+#define LAP_CROSS_GAP_MS    500    // a crossing between fixes further apart is a guess
 // LAP_MIN_SPEED_MPH is defined up with the globals: the fusion still-window
 // needs the same figure and is compiled before this point.
 
@@ -4289,6 +4295,32 @@ static float    lineAlongPrev[TRACK_SLOT_MAX];
 static uint32_t lineMsPrev[TRACK_SLOT_MAX];
 static bool     lineHavePrev[TRACK_SLOT_MAX];
 static bool     lapArmed = false;   // cleared on each crossing
+
+// What the lap in progress is good for. The pit box can sit ON the line, and a
+// parked car's position wanders 3-10 m, so the line may be crossed many times
+// in one stop. Two rules follow, one generous and one strict (estimator.md
+// section 10.1):
+//   COUNT  any crossing, at any speed, once the car has been LAP_ARM_METRES
+//          from the line measured BOTH ways round. A crossing counts at once.
+//   RECORD (reference, session bests) only a lap that went all the way round
+//          and crossed at LAP_RECORD_MPH or more at both ends.
+static bool     lapAtLine = false;     // crossed, and not yet LAP_ARM_METRES away
+static bool     lapStartClean = false; // began at the line, fast enough
+static bool     lapMapped = false;     // distance comes from a centreline
+static bool     lapLost = false;       // the fix dropped out during this lap
+static uint8_t  lapSeen = 0;           // bit 0: 20-45% round; bit 1: then 55-80%
+// An automatic detection can be wrong - parked beside the line, noise crosses
+// it either way - so the other direction may still replace it until a full lap.
+static bool     trackSettled = false;
+// The latest crossing too slow to detect a track by; 0 = none. Used if the car
+// then pulls away from the line, so leaving a pit box on it starts the lap.
+static uint32_t linePendMs[TRACK_SLOT_MAX];
+
+static void lapStateClear() {
+  lapArmed = lapAtLine = lapStartClean = lapLost = trackSettled = false;
+  lapSeen = 0;
+  memset(linePendMs, 0, sizeof(linePendMs));
+}
 
 // WHEN the line was crossed, not which fix first reported it past.
 //
@@ -5322,12 +5354,13 @@ static void sectorUpdate(float dist, uint32_t elapsedMs) {
 struct LapRec {
   uint32_t lapMs;
   uint32_t sec[SECTOR_COUNT];      // 0 = that sector was never completed
+  bool     record;                 // may be a best: full lap, fast at the line
 };
 static LapRec  lapLog[LAP_LOG_MAX];
 static uint16_t lapLogCount = 0;   // laps recorded, may exceed LAP_LOG_MAX
 static uint16_t lapLogFirst = 0;   // lap number of lapLog[0]
 
-static void lapLogAdd(uint16_t number, uint32_t lapMs, const uint32_t* sec) {
+static void lapLogAdd(uint16_t number, const LapRec* rec) {
   if (lapLogCount >= LAP_LOG_MAX) {
     // Oldest out. A session longer than 64 laps keeps the recent ones, which
     // are the ones anyone is looking at.
@@ -5336,12 +5369,11 @@ static void lapLogAdd(uint16_t number, uint32_t lapMs, const uint32_t* sec) {
     lapLogFirst++;
   }
   if (lapLogCount == 0) lapLogFirst = number;
-  LapRec* r = &lapLog[lapLogCount++];
-  r->lapMs = lapMs;
-  for (uint8_t i = 0; i < SECTOR_COUNT; i++) r->sec[i] = sec[i];
+  lapLog[lapLogCount++] = *rec;
 }
 
-// "!LAP,<number>,<lapMs>,<s1>,<s2>,<s3>" - every time in MILLISECONDS, which is
+// "!LAP,<number>,<lapMs>,<s1>,<s2>,<s3>,<record>" - record is 1 if the lap may be
+// a best, 0 if it is only counted. Every time in MILLISECONDS, which is
 // the thousandth of a second the pit wall asked for and is what millis() gives
 // natively. A sector that was not completed is sent as 0 rather than omitted,
 // so the field count never varies.
@@ -5355,7 +5387,7 @@ static void lapEmit(Print* out, const char* tag, uint16_t number,
     out->print(',');
     out->print(r->sec[i]);
   }
-  out->println();
+  out->println(r->record ? F(",1") : F(",0"));
 }
 
 static void handleLapsCommand() {
@@ -5963,16 +5995,19 @@ static uint8_t sectorMark(uint32_t ms, uint32_t ref, uint32_t best) {
 }
 
 // `ref` is the reference the lap was driven against, which it may since have
-// replaced.
-static void sessAddLap(const LapRec* r, const uint32_t* ref) {
+// replaced. A sector that touches the line needs a clean crossing there.
+static void sessAddLap(const LapRec* r, const uint32_t* ref, bool full,
+                       bool endClean) {
   sessCheck();
   for (uint8_t i = 0; i < SECTOR_COUNT; i++) {
     lastSecMs[i] = lapFromLine ? r->sec[i] : 0;
-    lastMark[i] = sectorMark(lastSecMs[i], ref[i], sessSecMs[i]);
-    if (lastSecMs[i] && (!sessSecMs[i] || lastSecMs[i] < sessSecMs[i]))
+    const bool ok = full && (i > 0 || lapStartClean)
+                    && (i < SECTOR_COUNT - 1 || endClean);
+    lastMark[i] = ok ? sectorMark(lastSecMs[i], ref[i], sessSecMs[i]) : 0;
+    if (ok && lastSecMs[i] && (!sessSecMs[i] || lastSecMs[i] < sessSecMs[i]))
       sessSecMs[i] = lastSecMs[i];
   }
-  if (lapFromLine && (!sessBestMs || r->lapMs < sessBestMs)) sessBestMs = r->lapMs;
+  if (r->record && lapFromLine && (!sessBestMs || r->lapMs < sessBestMs)) sessBestMs = r->lapMs;
 }
 
 #if TLM_MIRROR3
@@ -5998,7 +6033,8 @@ static void phoneSectors(bool repeat) {
     if (running >= 1) now[0] = sectorSeen[0] ? sectorAtMs[0] : 0;
     if (running == 2) now[1] = sectorSeen[0] ? sectorAtMs[1] - sectorAtMs[0] : 0;
     for (uint8_t i = 0; i < running; i++)
-      mark[i] = sectorMark(now[i], ref[i], sessSecMs[i]);
+      mark[i] = (i > 0 || lapStartClean)
+                ? sectorMark(now[i], ref[i], sessSecMs[i]) : 0;
   }
   const uint32_t optimal = (sessSecMs[0] && sessSecMs[1] && sessSecMs[2])
                            ? sessSecMs[0] + sessSecMs[1] + sessSecMs[2] : 0;
@@ -6020,7 +6056,27 @@ static void phoneSectors(bool repeat) {
 }
 #endif
 
-static void lapComplete(uint32_t nowMs) {
+// Start timing a lap at a crossing. `clean`: fast enough to time a record.
+static void lapBegin(uint32_t atMs, bool clean) {
+  lapFromLine = true;
+  lapStartClean = clean;
+  lapArmed = false;
+  lapAtLine = true;
+  lapLost = false;
+  lapSeen = 0;
+  sectorReset();
+  lapStartMs = atMs;
+  lapDistM = 0.0f;
+  lapElapsedS = 0.0f;
+  refCurCount = 0;
+  memset(refCur, 0, sizeof(refCur));
+}
+
+static void lapComplete(uint32_t nowMs, bool endClean) {
+  // All the way round? Without a centreline, all that can be said is that the
+  // position was never lost.
+  const bool full = lapMapped ? (lapSeen == 3) : !lapLost;
+  const bool record = full && lapStartClean && endClean;
   float lapS = (nowMs - lapStartMs) / 1000.0f;
   uint32_t refWas[SECTOR_COUNT];      // before this lap can replace it
   refSectors(refWas);
@@ -6038,7 +6094,7 @@ static void lapComplete(uint32_t nowMs) {
     const bool foreign = (bestLapMs != 0) && (trackId != TRACK_NONE)
                          && !bestHere();
     bool better = (bestLapMs == 0) || foreign || (lapS * 1000.0f < bestLapMs);
-    if (better && !refLocked) {
+    if (better && record && !refLocked) {
       bestLapMs = (uint32_t)(lapS * 1000.0f);
       memcpy(refBest, refCur, sizeof(refBest));
       refBestCount = refCurCount;
@@ -6084,17 +6140,26 @@ static void lapComplete(uint32_t nowMs) {
     rec.sec[0] = sectorSeen[0] ? c1 : 0;
     rec.sec[1] = (sectorSeen[0] && sectorSeen[1] && c2 >= c1) ? (c2 - c1) : 0;
     rec.sec[2] = (sectorSeen[1] && lapTimeMs >= c2) ? (lapTimeMs - c2) : 0;
-    lapLogAdd(lapCount, lapTimeMs, rec.sec);
+    rec.record = record;
+    lapLogAdd(lapCount, &rec);
     lapEmit(&Serial1, "!LAP,", lapCount, &rec);
-    sessAddLap(&rec, refWas);
+    sessAddLap(&rec, refWas, full, endClean);
+    if (full) trackSettled = true;
   }
-  lapFromLine = true;
-  sectorReset();
-  lapStartMs = nowMs;
-  lapDistM = 0.0f;
-  lapElapsedS = 0.0f;
-  refCurCount = 0;
-  memset(refCur, 0, sizeof(refCur));
+  lapBegin(nowMs, endClean);
+}
+
+// Commit to a venue at a crossing of its line.
+static void trackDetected(uint8_t i, uint32_t atMs, bool clean) {
+  trackId = i;
+  Serial.print(F("track detected: "));
+  Serial.println(trackName(i));
+  Serial1.print(F("!TRACK,"));
+  Serial1.print(i);
+  Serial1.print(',');
+  Serial1.println(trackName(i));
+  linePendMs[i] = 0;
+  lapBegin(atMs, clean);
 }
 
 // Called once per GPS fix.
@@ -6286,10 +6351,22 @@ static void lapEngine() {
   // resident points without the id moving.
   static const TrackMap* lastProjMap = nullptr;
   bool projected = false;
+  // A fix lost while driving may have hidden any part of the lap, so the next
+  // crossing counts. Not when parked: that would add a lap per dropout.
+  static float gapMph = 0.0f;
+  if (lastMs && now - lastMs > LAP_FIX_GAP_MS
+      && (gapMph >= LAP_RECORD_MPH || speedMph >= LAP_RECORD_MPH)) {
+    lapLost = true;
+    lapArmed = true;
+    lapAtLine = false;
+  }
+  gapMph = speedMph;
+  float lapLenM = 0.0f;                 // 0 = no centreline
   if (trackId != TRACK_NONE) {
     bool rev = false;
     const TrackMap* map = trackMapFor(trackId, &rev);
     if (map) {
+      lapLenM = map->length;
       // Break the windowed search's continuity when it cannot be trusted. The
       // window is only ~12 m wide at the testbed, so half a second without a
       // fix at racing speed puts the car outside it - and a windowed search
@@ -6325,6 +6402,10 @@ static void lapEngine() {
         float dl = sProj - lineSVal;
         while (dl < 0.0f) dl += map->length;
         while (dl >= map->length) dl -= map->length;
+        // Just crossed and drifted back: still at the start of this lap, not
+        // at the end of it. Taken as the end it re-armed the line, crossed
+        // both sector boundaries at once and wrote the reference's last bin.
+        if (lapAtLine && dl > map->length - LAP_ARM_METRES) dl = 0.0f;
         lapDistM = dl;
         projected = true;
       }
@@ -6346,41 +6427,68 @@ static void lapEngine() {
   }
   lastMs = now;
   lapElapsedS = (now - lapStartMs) / 1000.0f;
-  if (!lapArmed && lapDistM > LAP_ARM_METRES) lapArmed = true;
+  lapMapped = lapLenM > 0.0f;
+  if (lapDistM > LAP_ARM_METRES
+      && (!lapMapped || lapDistM < lapLenM - LAP_ARM_METRES)) {
+    lapArmed = true;
+    lapAtLine = false;
+  }
+  if (projected) {
+    const float part = lapDistM / lapLenM;
+    if (part > 0.20f && part < 0.45f) lapSeen |= 1;
+    if (part > 0.55f && part < 0.80f && (lapSeen & 1)) lapSeen |= 2;
+  }
 
-  // Which lines are we testing? Once a track is known, only its own - the
-  // reverse-direction entry sits on the same tarmac and would otherwise
-  // trigger on the way past.
+  // Which lines are we testing? Until a track is known, all of them. Once one
+  // is, its own - and until a full lap has settled an automatic detection, the
+  // same tarmac driven the other way, which replaces it.
+  if (trackId == TRACK_NONE) trackSettled = false;
   for (uint8_t i = 0; i < trackSlots(); i++) {
-    if (trackId != TRACK_NONE && i != trackId) continue;
     const TrackLine* L = trackLine(i);
     if (!L) continue;
+    bool candidate = (trackId == TRACK_NONE);
+    if (!candidate && i != trackId && !trackSettled && !trackForced) {
+      const TrackLine* own = trackLine(trackId);
+      candidate = own && cosf((L->headingDeg - own->headingDeg) * DEG_TO_RAD) < 0.0f;
+    }
+    if (i != trackId && !candidate) {
+      lineHavePrev[i] = false;            // or it would be stale when next used
+      linePendMs[i] = 0;
+      continue;
+    }
     float along, lateral;
     lineGeometry(L, useLat, useLon, &along, &lateral);
-    if (lineHavePrev[i] && lineAlongPrev[i] < 0.0f && along >= 0.0f &&
-        fabs(lateral) < L->halfWidth && speedMph > LAP_MIN_SPEED_MPH) {
-      const uint32_t tCross = lapCrossTime(lineAlongPrev[i], along,
-                                           lineMsPrev[i], now);
-      if (trackId == TRACK_NONE) {
-        // Auto-detection: the first line crossed in its own direction of
-        // travel, at speed and within the track's width, identifies both the
-        // venue and which way round it is being run.
-        trackId = i;
-        lapArmed = true;
-        Serial.print(F("track detected: "));
-        Serial.println(L->name);
-        Serial1.print(F("!TRACK,"));
-        Serial1.print(i);
-        Serial1.print(',');
-        Serial1.println(L->name);
-        lapStartMs = tCross;
-        lapFromLine = true;
-        sectorReset();        // crossings of a lap timed before TRACK AUTO
-        lapDistM = 0.0f;
-        refCurCount = 0;
-      } else if (lapArmed) {
-        lapComplete(tCross);
-        lapArmed = false;
+    const bool within = fabs(lateral) < L->halfWidth;
+    // Far off in a straight line arms it too: the projection can stick near
+    // the line after an odd path, and a missed lap is worse than an extra one.
+    if (i == trackId
+        && along * along + lateral * lateral > LAP_ARM_METRES * LAP_ARM_METRES) {
+      lapArmed = true;
+      lapAtLine = false;
+    }
+    if (lineHavePrev[i]) {
+      const bool crossed = lineAlongPrev[i] < 0.0f && along >= 0.0f && within;
+      const uint32_t tCross = crossed ? lapCrossTime(lineAlongPrev[i], along,
+                                                     lineMsPrev[i], now) : 0;
+      const bool clean = speedMph >= LAP_RECORD_MPH
+                         && now - lineMsPrev[i] <= LAP_CROSS_GAP_MS;
+      if (candidate) {
+        // The first line crossed in its own direction of travel identifies
+        // both the venue and which way round it is being run. At speed, at
+        // once; slower, only when the car then pulls away from the line.
+        if (crossed) linePendMs[i] = tCross;
+        else if (along < 0.0f) linePendMs[i] = 0;
+        if (crossed && speedMph > LAP_MIN_SPEED_MPH) {
+          trackDetected(i, tCross, clean);
+        } else if (linePendMs[i] && !crossed && within && along < 50.0f
+                   && along > lineAlongPrev[i] && speedMph >= LAP_RECORD_MPH) {
+          trackDetected(i, linePendMs[i], false);
+        }
+      } else if (crossed) {
+        // No speed gate: at 1.5 mph it cost two real laps in TLM043. The
+        // arming, not the speed, is what a parked car cannot get past.
+        if (lapArmed) lapComplete(tCross, clean);
+        else if (!trackSettled && !trackForced) lapBegin(tCross, clean);
       }
     }
     lineAlongPrev[i] = along;
@@ -7974,6 +8082,7 @@ void handleSketchCommand(const char* line) {
     if (strncasecmp(a, "AUTO", 4) == 0) {
       trackForced = false;
       trackId = TRACK_NONE;
+      lapStateClear();
       bestLapMs = 0;
       refValid = false;
       refBestCount = 0;
@@ -7984,6 +8093,7 @@ void handleSketchCommand(const char* line) {
         trackForced = true;
         lapStartMs = millis();
         lapFromLine = false;
+        lapStateClear();                // begun mid-lap: counted, never a best
         sectorReset();
         lapDistM = 0.0f;
         refCurCount = 0;

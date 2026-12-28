@@ -9,11 +9,12 @@ against a stored centreline, and feeds a phone dash over Bluetooth.
 | Document | What it is |
 |---|---|
 | [architecture.md](architecture.md) | What the system is made of: signal chain, rates, **measured** performance, baud rates and bandwidth, power, the RF link budget, and the gap assessment. Start here. |
+| [lap-counting.md](lap-counting.md) | How laps are counted. |
 | [estimator.md](estimator.md) | The engineering record (~41k words). Frames, sign conventions, state vectors, calibration, lap timing, and the card layout, with every measurement behind them. If you change a frame, change it here first. |
 | [hardware-reference.md](hardware-reference.md) | Every physical part: fitted, on order, ruled out. Pin map, radio and antenna specs, the LPX 900 pinout, and bench gotchas. |
 | [toolchain.md](toolchain.md) | The pinned build tools with versions and SHA-256s, how to restore `toolchain/` on a fresh clone, the commit each submodule is pinned to, and why a wrong `cmake` is refused. |
 | [NOTICE.md](NOTICE.md) | The licence statement and a table of every third-party component's licence, plus data attribution. The licence text is in [LICENSE](LICENSE). |
-| [decisions.md](.claude/decisions.md), [journal.md](.claude/journal.md) | Key decisions with their reasons and status; and what was done each day, newest first. |
+| [decisions.md](.claude/decisions.md), [journal.md](.claude/journal.md) | Key decisions with their reasons; what was done each day. |
 | [backup/\*/README.md](backup/) | Dated source snapshots ([2026-09-30](backup/2026-09-30_1515_pre-laptiming/README.md), [2026-10-01](backup/2026-10-01_2342_laptiming-hud-filters/README.md), [2026-10-20](backup/2026-10-20_2331_venues-trackedit-zupt/README.md)). Only the READMEs are tracked; they record what was verified at each point. |
 
 ## Hardware

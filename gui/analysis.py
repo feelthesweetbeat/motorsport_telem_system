@@ -1497,8 +1497,15 @@ class LapAnalysis(QtWidgets.QWidget):
         deliberately is still a legitimate thing to want, so this asks rather
         than refuses.
         """
-        if lap.get("complete"):
+        if lap.get("complete") and lap.get("record", True):
             return True
+        if lap.get("complete"):
+            return QtWidgets.QMessageBox.question(
+                self, "Slow at the line",
+                "Lap %d started or ended below %.0f mph at the start/finish "
+                "line, so its time may be a second or more out.\n\nUpload it "
+                "anyway?" % (lap["number"], lt.RECORD_MPH)
+                ) == QtWidgets.QMessageBox.Yes
         return QtWidgets.QMessageBox.question(
             self, "Incomplete lap",
             "Lap %d is marked incomplete - it did not cross every sector, so "
@@ -2136,13 +2143,11 @@ class LapAnalysis(QtWidgets.QWidget):
         x[~good] = np.nan
         y[~good] = np.nan
         self.s, self.lateral, _ = lt.project(self.track, x, y)
-        # The car's speed gate, handed over so this tab detects the same
-        # crossings the car and the Track Editor do - in particular the first
-        # one of the session, which identifies the venue and starts the lap
-        # clock whether or not the car has travelled its arming distance yet.
-        spd = self.data.get("speedMph")
-        moving = None if spd is None else np.asarray(spd) > lt.MIN_SPEED_MPH
-        self.laps = lt.find_laps(self.t, self.s, self.track, moving=moving)
+        # The speed goes along so this tab applies the car's rules at the line:
+        # a slow crossing counts a lap, but not one that can be a best.
+        self.laps = lt.find_laps(self.t, self.s, self.track,
+                                 speed_mph=self.data.get("speedMph"),
+                                 lateral=self.lateral)
         # The reference's comparability depends on the track just loaded, so
         # the description is re-stated against it rather than against whatever
         # was selected when the reference was picked.
@@ -2174,15 +2179,16 @@ class LapAnalysis(QtWidgets.QWidget):
         bests = []
         for i in range(n):
             cand = [(l["sectors"][i], l["number"]) for l in complete
-                    if i < len(l["sectors"]) and l["sectors"][i] > 0.0]
+                    if i < len(l["sectors"]) and l["sectors"][i] > 0.0
+                    and l["sector_ok"][i]]
             if not cand:
                 return None, []
             bests.append(min(cand))
         return sum(v for v, _k in bests), bests
 
     def _fill_table(self):
-        complete = [l for l in self.laps if l["complete"]]
-        best = min((l["lap_time"] for l in complete), default=None)
+        best = min((l["lap_time"] for l in self.laps
+                    if l["complete"] and l["record"]), default=None)
         opt, opt_parts = self._optimal_lap()
         # The reference row only means something beside laps to compare it
         # against: on a log with none, a lone italic row that is not a lap
@@ -2195,14 +2201,18 @@ class LapAnalysis(QtWidgets.QWidget):
             secs = lap["sectors"]
             for i in range(3):
                 vals.append(lt.format_time(secs[i]) if i < len(secs) else "-")
-            if best and lap["complete"]:
+            if best and lap["complete"] and lap["record"]:
                 d = lap["lap_time"] - best
                 vals.append("best" if d == 0 else f"{d:+.3f}")
+            elif lap["complete"]:
+                # Counted, but too slow over the line to time to the tenth.
+                vals.append("slow at line")
             else:
                 vals.append("incomplete")
             for c, text in enumerate(vals):
                 item = QtWidgets.QTableWidgetItem(text)
-                if best and lap["complete"] and lap["lap_time"] == best:
+                if (best and lap["complete"] and lap["record"]
+                        and lap["lap_time"] == best):
                     f = item.font()
                     f.setBold(True)
                     item.setFont(f)
@@ -2774,7 +2784,7 @@ class LapAnalysis(QtWidgets.QWidget):
 
         # ---- per-lap, against distance into the lap
         L = self.track.length
-        complete = [l for l in self.laps if l["complete"]]
+        complete = [l for l in self.laps if l["complete"] and l["record"]]
         fastest = min(complete, key=lambda l: l["lap_time"], default=None)
         fast_time = None
         if fastest is not None:

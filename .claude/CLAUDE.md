@@ -17,6 +17,9 @@ PyQt ground station in `gui/`. See `README.md` for the overview.
 - `telemetry-framing.md` - the radio wire format: binary frame layout, CRC,
   schema handshake, on-change/keyframes/stride, backfill messages. Change it
   with any change to `binEncode`, the flags or the schema lines.
+- `lap-counting.md` - the exact rules for counting a lap and for letting one be
+  a best. Read before touching `lapEngine` or `start_line_events`; the car and
+  the GUI must follow the same ones, so change all three together.
 - `estimator.md` - ~41k words: frames, sign conventions, state vectors,
   calibration, lap timing, the card layout. Never read it whole; search the
   heading you need. If you change a frame or a sign, change it here first.

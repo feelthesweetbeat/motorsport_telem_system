@@ -10,6 +10,10 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-27
+
+Pulled TLM043 (`testbed_rev`) over the radio: two laps were missed, crossed at 1.5 mph. Replaying all logs also showed parked noise making false laps, two of which had become the reference. New rules on the car and in the GUI: count any crossing after 100 m away both ways, but only a full lap crossed at 5 mph or more can be a best; wrong track detections correct themselves. Every real lap is counted in the replays (`lap-counting.md`). Flashed, boots cleanly; not yet driven.
+
 ## 2026-12-26
 
 The app's shutdown became Stop / Start logging (0.12), sharing the pit's `LOG 0` / `LOG 1`. Stopping closes the log, writes any pending best lap and waits for the card; it no longer puts the IMU to sleep. Flashed; `LOG 0` / `LOG 1` checked over the radio: starting holds the loop 249 ms, filters and biases carry on. Not yet tried from a phone.
