@@ -12,7 +12,7 @@ the day's main result, not complete logs.
 
 ## 2026-12-28
 
-Converted the project owner's 2024 Laguna Seca AiM Solo logs (8 runs, GPS only, 4 Hz) to car CSVs and replayed them: the car's lap code counts all 23 laps AiM timed on the second day, plus each out lap. Moved the Laguna Seca line 21 m back to the checkered line seen on satellite imagery, bearing 213.4 from the driven laps, and put it on the car's card. AiM's own line is 121 m earlier; with ours moved there, laps agree within 0.07 s. Found: the Track Editor's upload cuts venue names to 11 characters, so it adds a second venue; not fixed.
+Converted the project owner's 2024 Laguna Seca AiM Solo logs (8 runs, GPS only, 4 Hz) to car CSVs and replayed them: the car's lap code counts all 23 laps AiM timed on day two, plus each out lap. Moved the Laguna Seca line 21 m back to the checkered line on satellite imagery and put it on the car's card. AiM's line is 121 m earlier; with ours moved there, laps agree within 0.07 s. Fixed the Track Editor's upload, which cut names to 11 characters and so added a second venue instead of replacing; tested on the car.
 
 ## 2026-12-27
 

@@ -63,6 +63,8 @@ LAP_MIN_SECONDS = lt.MIN_LAP_SECONDS
 # writes a .TRK now and reads it back through the same path as any other, so
 # there is one.
 UPLOAD_MAX_POINTS = 5200
+# The firmware keeps a venue name in 20 bytes, one of them the terminator.
+CAR_NAME_MAX = 19
 
 # The direction arrow's length on the map, in metres. Long enough to grab and to
 # read at track scale; it carries no meaning beyond the bearing.
@@ -2555,7 +2557,16 @@ class TrackEditor(QtWidgets.QWidget):
                     "Verification found problems - see the report.\n\n"
                     "Upload anyway?") != QtWidgets.QMessageBox.Yes:
                 return
-        name = (self.name_edit.text().strip() or "uploaded")[:11]
+        # The FULL name: the car replaces the venue of the same name, so a cut
+        # one would add a second venue and leave the old line in force.
+        name = self.name_edit.text().strip() or "uploaded"
+        if len(name) > CAR_NAME_MAX or len(name.split()) > 1:
+            QtWidgets.QMessageBox.warning(
+                self, "Track name",
+                "The car takes names of at most %d characters without spaces, "
+                "and \"%s\" is not one.\n\nNothing was sent. Rename the track "
+                "and save it first." % (CAR_NAME_MAX, name))
+            return
         lines, n, spacing, half = upload_lines(
             name, self.track, self.line,
             [v for v in self.sectors if v > 0.0])
