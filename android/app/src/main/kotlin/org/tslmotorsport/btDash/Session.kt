@@ -11,6 +11,7 @@ import android.os.SystemClock
 import telemetry.CarState
 import telemetry.DemoStream
 import telemetry.Frame
+import telemetry.GLimit
 import telemetry.GLimits
 import telemetry.GMeter
 import telemetry.GPoint
@@ -30,7 +31,7 @@ class Snapshot(
     val link: Link, val schema: Schema?, val frame: Frame?, val frameAt: Long,
     val frames: Long, val crcRejects: Long, val missed: Long, val lastText: String,
     val track: Pair<Int, String>?, val sectors: Sectors?, val car: CarState?,
-    val g: List<GPoint>, val gLimits: List<Double>,
+    val g: List<GPoint>, val gLimits: List<GLimit>,
 )
 
 /** Every time the screen went blank and came back, newest first. Kept until the app is closed. */
@@ -112,7 +113,7 @@ abstract class Session(name: String, private var link: Link, private val gLimits
     private fun publish() {
         latest = Snapshot(link, schema, frame, frameAt, stream.frames,
             stream.crcRejects, stream.missed, lastText, stream.track, stream.sectors, stream.car,
-            gMeter.trail, gLimits.g)
+            gMeter.trail, gLimits.all)
     }
 
     companion object {

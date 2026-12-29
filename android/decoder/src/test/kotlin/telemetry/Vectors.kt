@@ -244,7 +244,8 @@ fun main() {
     check("g-meter: replay ignored", meter(gf(100, 1.0, 1.0), gf(200, 1.0, 1.0, replay = true)).size, 1)
     // The limits: 72 directions from a pure left turn, towards braking.
     fun limits(vararg p: Pair<Double, Double>) = GLimits().apply { p.forEach { (r, u) -> add(r, u, r, u) } }
-    fun GLimits.bins() = g.withIndex().filter { it.value > 0 }.associate { it.index to Math.round(it.value * 100) }
+    fun GLimits.bins() = all.withIndex().filter { it.value.g > 0 }.associate { it.index to Math.round(it.value.g * 100) }
+    fun GLimits.raised() = all.indices.filter { all[it].raised }
     check("limits: left turn, braking, right turn, accelerating",
         limits(1.0 to 0.0, 0.0 to 1.1, -0.9 to 0.0, 0.0 to -0.5).bins(), mapOf(0 to 100L, 18 to 110L, 36 to 90L, 54 to 50L))
     check("limits: 5 degrees each, centred", limits(1.0 to 0.04, 1.0 to -0.04, 1.0 to 0.05, 1.0 to -0.05).bins().keys, setOf(0, 1, 71))
@@ -261,6 +262,26 @@ fun main() {
     kept("cleared by a restart", false) { drive(3_000, 570_000, 0) }
     kept("cleared by a restart while away", false) { drive(900_000, 9_000_000, 0) }
     check("limits: untouched while calibrating", GMeter().apply { add(gf(100, 9.0, 9.0, wait = 50.0)) }.limits.bins().size, 0)
+    GLimits().run {
+        lap(3.0); add(1.0, 0.0, 1.0, 0.0)
+        check("limits: nothing to beat on the first lap", raised(), emptyList<Int>())
+        lap(4.0); add(0.9, 0.0, 0.9, 0.0); add(0.0, 0.5, 0.0, 0.5)
+        check("limits: marked if above the session, or new", raised(), listOf(18))
+        add(1.1, 0.0, 1.1, 0.0); lap(4.0); lap(null)
+        check("limits: marked until the lap ends", raised(), listOf(0, 18))
+        lap(5.0)
+        check("limits: then kept, unmarked", raised() to bins(), emptyList<Int>() to mapOf(0 to 110L, 18 to 50L))
+        clear(); add(1.0, 0.0, 1.0, 0.0)
+        check("limits: nothing to beat after a reset", raised(), emptyList<Int>())
+    }
+    GMeter().run {
+        add(gf(0, -9.80665, 0.0)); add(gf(100, 0.0, 29.0))
+        check("g-meter: the dot shows a curb strike", trail.last().right > 1.2, true)
+        add(gf(200, -9.80665, 0.0))
+        check("limits: over 2 g is a curb, and leaves no trace in them", limits.bins() to trail.size, mapOf(18 to 100L) to 3)
+        add(gf(5000, 0.0, 19.0))
+        check("limits: just under 2 g counts", 0 in limits.bins(), true)
+    }
     val pts = meter(gf(100, 1.0, 1.0))
     check("screen g-meter: shown, calibrating, stale", listOf(
         Dash.of(sch, base, false, g = pts), Dash.of(sch, base + ("accelWait" to 5.0), false, g = pts), Dash.of(sch, base, true, g = pts)

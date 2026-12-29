@@ -18,24 +18,45 @@ import kotlin.math.roundToInt
  */
 data class GPoint(val right: Double, val up: Double, val age: Double)
 
+/** The most [g] in one direction, 0 = never been there; [raised] during the lap being driven. */
+data class GLimit(val g: Double, val raised: Boolean)
+
 /**
  * The most g seen in each direction: what the tires have shown they can do.
  * [BINS] directions, counted from "right" (a pure left turn) towards "up"
  * (braking), each centred on its angle. Kept for the car's session, like its
  * best lap: a new session or a restart of the car clears it, a dropout does not.
+ *
+ * A direction is marked while it is above what it was when the lap began. Until
+ * the first lap ends there is nothing to beat, so nothing is marked.
  */
 class GLimits {
     private val most = DoubleArray(BINS)
+    private var before: DoubleArray? = null        // when this lap began
+    private var lap: Double? = null
     private var uptime = -1L
     private var bootAt = 0L
     private var sessions: Int? = null
 
-    /** By direction; 0 = never been there. */
-    @get:Synchronized var g: List<Double> = most.toList(); private set
+    /** By direction. */
+    @get:Synchronized var all: List<GLimit> = publish(); private set
+
+    private fun publish() = most.mapIndexed { i, g -> GLimit(g, before.let { it != null && g > it[i] }) }
 
     @Synchronized fun clear() {
         most.fill(0.0)
-        g = most.toList()
+        before = null
+        all = publish()
+    }
+
+    /** [count] is the car's lap number: when it changes, a lap has ended. */
+    @Synchronized fun lap(count: Double?) {
+        if (count == null || count == lap) return
+        if (lap != null && most.any { it > 0 }) {
+            before = most.copyOf()
+            all = publish()
+        }
+        lap = count
     }
 
     /** Clears if the car has restarted or begun a new session. [now] is this device's clock, in ms. */
@@ -59,7 +80,7 @@ class GLimits {
             val bin = (atan2(u, r) / (2 * PI) * BINS).roundToInt().mod(BINS)
             most[bin] = maxOf(most[bin], hypot(r, u))
         }
-        g = most.toList()
+        all = publish()
     }
 
     companion object {
@@ -78,6 +99,7 @@ class GLimits {
 class GMeter(val limits: GLimits = GLimits()) {
     private class At(val ms: Long, val right: Double, val up: Double)
     private val past = ArrayDeque<At>()
+    private var grip: At? = null                  // the last one that counted for the limits
 
     /** Oldest first; the last is the dot. */
     var trail: List<GPoint> = emptyList(); private set
@@ -89,27 +111,36 @@ class GMeter(val limits: GLimits = GLimits()) {
         val long = f.values["fusedAccLong"]           // forward +
         val lat = f.values["fusedAccLat"]             // left +
         if (long == null || lat == null || f.values["calHold"] != 0.0 || f.values["accelWait"] != 0.0) {
-            past.clear(); trail = emptyList()
+            past.clear(); grip = null; trail = emptyList()
             return
         }
-        val last = past.lastOrNull()
-        val dt = if (last == null) 0L else f.uptimeMs - last.ms
-        if (dt < 0 || dt > GAP_MS) past.clear()       // the car restarted, or a dropout
-        val from = past.lastOrNull()
-        val a = if (from == null) 1.0 else 1 - exp(-dt / SMOOTH_MS)
-        val right = lat / G
-        val up = -long / G
-        past.addLast(At(f.uptimeMs, (from?.right ?: right).let { it + a * (right - it) },
-            (from?.up ?: up).let { it + a * (up - it) }))
-        val to = past.last()
-        limits.add(from?.right ?: to.right, from?.up ?: to.up, to.right, to.up)
+        limits.lap(f.values["lapCount"])
+        val now = At(f.uptimeMs, lat / G, -long / G)
+        val dt = past.lastOrNull()?.let { now.ms - it.ms } ?: 0L
+        if (dt < 0 || dt > GAP_MS) { past.clear(); grip = null }       // the car restarted, or a dropout
+        past.addLast(smooth(past.lastOrNull(), now))
+        // The dot shows a curb strike, but it is not grip. The limits have their own
+        // smoothing without it, or its tail would still raise them.
+        if (hypot(now.right, now.up) <= CURB_G) {
+            val from = grip
+            val to = smooth(from, now)
+            limits.add(from?.right ?: to.right, from?.up ?: to.up, to.right, to.up)
+            grip = to
+        }
         while (f.uptimeMs - past.first().ms > TAIL_S * 1000) past.removeFirst()
         trail = past.map { GPoint(it.right, it.up, (f.uptimeMs - it.ms) / 1000.0) }
+    }
+
+    private fun smooth(from: At?, to: At): At {
+        if (from == null) return to
+        val a = 1 - exp(-(to.ms - from.ms) / SMOOTH_MS)
+        return At(to.ms, from.right + a * (to.right - from.right), from.up + a * (to.up - from.up))
     }
 
     companion object {
         const val TAIL_S = 5.0
         private const val G = 9.80665
+        const val CURB_G = 2.0
         private const val GAP_MS = 1000L
         /** More than halves the jitter between 10 Hz frames, measured on drives; lags about this much. */
         private const val SMOOTH_MS = 170.0

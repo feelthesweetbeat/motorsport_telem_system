@@ -39,8 +39,8 @@ class Dash(
     val optimal: String?,
     /** The g-meter, oldest first, the last being now. Empty: show the calibration instead. */
     val g: List<GPoint>,
-    /** [GLimits.g]. */
-    val gLimits: List<Double>,
+    /** [GLimits.all]. */
+    val gLimits: List<GLimit>,
 ) {
     enum class Mark { NONE, SESSION_BEST, BEAT_REF }
 
@@ -60,7 +60,7 @@ class Dash(
         /** [track] is [TelemetryStream.track]; it is used only while it matches the frame's `trackId`. */
         fun of(schema: Schema?, values: Map<String, Double>, stale: Boolean, track: Pair<Int, String>? = null,
                sectors: Sectors? = null, g: List<GPoint> = emptyList(),
-               gLimits: List<Double> = emptyList()): Dash {
+               gLimits: List<GLimit> = emptyList()): Dash {
             fun get(name: String): Double? =
                 if (stale || schema == null || schema.channels.none { it.name == name && schema.onRadio(it) }) null
                 else values[name]

@@ -173,7 +173,7 @@ class DashPainter {
     /**
      * Takes the CAL tile once the calibration is over: rings at 0.5, 1 and
      * [G_SPAN] g, the dot with its fading tail, and the most g seen in each
-     * direction as a closed curve.
+     * direction as a closed curve, purple where this lap raised it.
      */
     private fun gMeter(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float) {
         tile(c, l, t, r, b, TILE)
@@ -203,15 +203,21 @@ class DashPainter {
         }
         paint.strokeCap = Paint.Cap.ROUND
         // Directions not driven yet are bridged, not drawn as zero.
-        val edge = d.gLimits.withIndex().filter { it.value > 0 }.map { (i, g) ->
+        val edge = d.gLimits.withIndex().filter { it.value.g > 0 }.map { (i, most) ->
             val a = 2 * PI * i / d.gLimits.size
-            place(g * cos(a), g * sin(a))
+            place(most.g * cos(a), most.g * sin(a)) to most.raised
         }
-        paint.color = CYAN
-        paint.strokeWidth = radius * 0.018f
-        edge.forEachIndexed { i, (ax, ay) ->
-            val (bx, by) = edge[(i + 1) % edge.size]
-            c.drawLine(ax, ay, bx, by, paint)
+        // Each direction colours the curve half way to its neighbours; the raised ones go on top.
+        for (raised in listOf(false, true)) {
+            paint.color = if (raised) PURPLE else WHITE
+            paint.strokeWidth = radius * if (raised) 0.03f else 0.018f
+            edge.forEachIndexed { i, (at, up) ->
+                if (up == raised) for (next in listOf(edge[(i + 1) % edge.size], edge[(i + edge.size - 1) % edge.size])) {
+                    val (ax, ay) = at
+                    val (bx, by) = next.first
+                    c.drawLine(ax, ay, (ax + bx) / 2, (ay + by) / 2, paint)
+                }
+            }
         }
         d.g.zipWithNext { from, to ->
             val fresh = (1 - to.age / GMeter.TAIL_S).toFloat().coerceIn(0f, 1f)
@@ -293,7 +299,6 @@ class DashPainter {
         const val BLACK = 0xFF000000.toInt()
         const val WHITE = 0xFFFFFFFF.toInt()
         const val GREY = 0xFF9AA0A6.toInt()
-        const val CYAN = 0xFF4DD0FF.toInt()
         const val DIM = 0xFF50555A.toInt()
         const val TILE = 0xFF1E2124.toInt()
         const val GREEN = 0xFF00C853.toInt()
