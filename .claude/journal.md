@@ -10,6 +10,10 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-28
+
+Converted the project owner's 2024 Laguna Seca AiM Solo logs (8 runs, GPS only, 4 Hz) to car CSVs and replayed them: the car's lap code counts all 23 laps AiM timed on the second day, plus each out lap. Moved the Laguna Seca line 21 m back to the checkered line seen on satellite imagery, bearing 213.4 from the driven laps, and put it on the car's card. AiM's own line is 121 m earlier; with ours moved there, laps agree within 0.07 s. Found: the Track Editor's upload cuts venue names to 11 characters, so it adds a second venue; not fixed.
+
 ## 2026-12-27
 
 Pulled TLM043 (`testbed_rev`) over the radio: two laps were missed, crossed at 1.5 mph. Replaying all logs also showed parked noise making false laps, two of which had become the reference. New rules on the car and in the GUI: count any crossing after 100 m away both ways, but only a full lap crossed at 5 mph or more can be a best; wrong track detections correct themselves. Every real lap is counted in the replays (`lap-counting.md`). Flashed, boots cleanly; not yet driven.

@@ -2596,7 +2596,8 @@ Through `laptiming.py` itself, not by inspection
 
 **s = 0, deliberately.** The user corrects start/finish lines in the Track
 Editor; these are placed at the pit lane's midpoint projected onto the
-centreline (Laguna Seca, Sonoma), or the midpoint of the longest straight (Big
+centreline (Laguna Seca until 2026-12-28, when it moved 21 m back to the
+checkered line on satellite imagery; Sonoma), or the midpoint of the longest straight (Big
 Willow, which has no pit lane in OSM, and Buttonwillow, whose "Pit / Fire Road"
 midpoint projects onto a 26 m hairpin - the longest straight there is the 834 m
 front straight, which is where the line actually is).
