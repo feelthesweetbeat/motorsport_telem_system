@@ -9,12 +9,19 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import telemetry.Dash
+import telemetry.GMeter
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /** Draws the driving screen. What to show is decided in [Dash]; this only places and colours it. */
 class DashPainter {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val box = RectF()
+    /** Where the g-meter was last drawn; empty while it is not showing. */
+    val gBox = RectF()
     private val bold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
 
     /**
@@ -23,7 +30,7 @@ class DashPainter {
      * ignores those: it spans the whole screen, with zero at its centre.
      */
     fun draw(c: Canvas, w: Float, h: Float, strip: Float, left: Float, right: Float,
-             d: Dash, status: String, live: Boolean, blinkOn: Boolean) {
+             d: Dash, status: String, live: Boolean, blinkOn: Boolean, flagOn: Boolean) {
         c.drawColor(BLACK)
         val gap = h * 0.025f
         val x0 = left + gap
@@ -35,28 +42,30 @@ class DashPainter {
         text(c, status, x0 + strip * 0.55f, strip / 2, (x1 - x0) * 0.7f, strip * 0.4f, WHITE, Paint.Align.LEFT)
 
         val side = (x1 - x0 - 2 * gap) * 0.31f
-        flag(c, d, x0, strip, x0 + side, tileBottom, blinkOn)
+        gBox.setEmpty()
+        if (d.g.isEmpty()) cal(c, d, x0, strip, x0 + side, tileBottom)
+        else gMeter(c, d, x0, strip, x0 + side, tileBottom)
         pit(c, d, x1 - side, strip, x1, tileBottom, blinkOn)
         val m0 = x0 + side + gap
         val m1 = x1 - side - gap
         val split = strip + (tileBottom - strip) * 0.58f
-        lastLap(c, d, m0, strip, m1, split - gap / 2)
-        val lapEnd = m0 + (m1 - m0) * 0.36f
-        lap(c, d, m0, split + gap / 2, lapEnd, tileBottom)
-        cal(c, d, lapEnd + gap, split + gap / 2, m1, tileBottom)
+        val lapStart = m1 - (m1 - m0) * 0.25f
+        lastLap(c, d, m0, strip, lapStart - gap, split - gap / 2)
+        lap(c, d, lapStart, strip, m1, split - gap / 2)
+        flag(c, d, m0, split + gap / 2, m1, tileBottom, flagOn)
         delta(c, d, w, tileBottom + gap, h)
     }
 
-    private fun flag(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float, blinkOn: Boolean) {
-        val (fill, ink, word) = when (d.flag) {
-            'G' -> Triple(GREEN, BLACK, "GREEN")
-            'Y' -> Triple(YELLOW, BLACK, "YELLOW")
-            'R' -> Triple(if (blinkOn) RED else DARK_RED, WHITE, "RED")
-            else -> Triple(TILE, GREY, "-")
+    private fun flag(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float, flagOn: Boolean) {
+        val (fill, ink) = when (d.flag) {
+            'G' -> if (flagOn) GREEN to BLACK else UNLIT_GREEN to WHITE
+            'Y' -> if (flagOn) YELLOW to BLACK else DARK_YELLOW to WHITE
+            'R' -> (if (flagOn) RED else DARK_RED) to WHITE
+            else -> TILE to GREY
         }
         tile(c, l, t, r, b, fill)
         label(c, "FLAG", l, t, r, b, ink)
-        text(c, word, (l + r) / 2, (t + b) / 2, (r - l) * 0.86f, (b - t) * 0.36f, ink)
+        if (d.flag == null) text(c, "-", (l + r) / 2, (t + b) / 2, (r - l) * 0.86f, (b - t) * 0.36f, ink)
     }
 
     private fun pit(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float, blinkOn: Boolean) {
@@ -119,8 +128,7 @@ class DashPainter {
         label(c, "LAST LAP", l, t, r, b, GREY)
         text(c, d.lastLap ?: "-", (l + r) / 2, t + (b - t) * 0.43f, (r - l) * 0.9f, (b - t) * 0.42f,
             if (d.lastLap == null) GREY else WHITE)
-        text(c, "NOW", l + (r - l) * 0.05f, t + (b - t) * 0.82f, r - l, (b - t) * 0.14f, GREY, Paint.Align.LEFT)
-        text(c, d.lapNow ?: "-", (l + r) / 2, t + (b - t) * 0.82f, (r - l) * 0.6f, (b - t) * 0.3f,
+        text(c, d.lapNow ?: "-", (l + r) / 2, t + (b - t) * 0.82f, (r - l) * 0.9f, (b - t) * 0.3f,
             if (d.lapNow == null) GREY else WHITE)
     }
 
@@ -128,8 +136,8 @@ class DashPainter {
         tile(c, l, t, r, b, TILE)
         val ink = if (d.lap == null) GREY else WHITE
         val tall = b - t
-        text(c, "LAP", l + tall * 0.12f, t + tall * 0.2f, r - l, tall * 0.22f, GREY, Paint.Align.LEFT)
-        text(c, d.lap?.toString() ?: "-", (l + r) / 2, t + tall * 0.62f, (r - l) * 0.86f, tall * 0.6f, ink)
+        text(c, "LAP", (l + r) / 2, t + tall * 0.13f, (r - l) * 0.86f, tall * 0.13f, GREY)
+        text(c, d.lap?.toString() ?: "-", (l + r) / 2, t + tall * 0.54f, (r - l) * 0.86f, tall * 0.5f, ink)
     }
 
     private fun cal(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float) {
@@ -160,6 +168,65 @@ class DashPainter {
             val bx = x - wide / 2 + i * step
             c.drawRect(bx + step * 0.06f, t + tall * 0.64f, bx + step * 0.94f, t + tall * 0.84f, paint)
         }
+    }
+
+    /**
+     * Takes the CAL tile once the calibration is over: rings at 0.5, 1 and
+     * [G_SPAN] g, the dot with its fading tail, and the most g seen in each
+     * direction as a closed curve.
+     */
+    private fun gMeter(c: Canvas, d: Dash, l: Float, t: Float, r: Float, b: Float) {
+        tile(c, l, t, r, b, TILE)
+        gBox.set(l, t, r, b)
+        val x = (l + r) / 2
+        val y = (t + b) / 2
+        val radius = minOf(b - t, r - l) * 0.485f
+        paint.color = BLACK
+        c.drawCircle(x, y, radius, paint)
+
+        paint.style = Paint.Style.STROKE
+        paint.color = DIM
+        paint.strokeWidth = radius * 0.01f
+        c.drawLine(x - radius, y, x + radius, y, paint)
+        c.drawLine(x, y - radius, x, y + radius, paint)
+        c.drawCircle(x, y, radius * 0.5f / G_SPAN, paint)
+        c.drawCircle(x, y, radius / G_SPAN, paint)
+        paint.color = GREY
+        paint.strokeWidth = radius * 0.02f
+        c.drawCircle(x, y, radius, paint)
+
+        // Beyond the scale everything stays on the rim.
+        fun place(right: Double, up: Double): Pair<Float, Float> {
+            val g = hypot(right, up).toFloat()
+            val k = radius / maxOf(g, G_SPAN)
+            return x + right.toFloat() * k to y - up.toFloat() * k
+        }
+        paint.strokeCap = Paint.Cap.ROUND
+        // Directions not driven yet are bridged, not drawn as zero.
+        val edge = d.gLimits.withIndex().filter { it.value > 0 }.map { (i, g) ->
+            val a = 2 * PI * i / d.gLimits.size
+            place(g * cos(a), g * sin(a))
+        }
+        paint.color = CYAN
+        paint.strokeWidth = radius * 0.018f
+        edge.forEachIndexed { i, (ax, ay) ->
+            val (bx, by) = edge[(i + 1) % edge.size]
+            c.drawLine(ax, ay, bx, by, paint)
+        }
+        d.g.zipWithNext { from, to ->
+            val fresh = (1 - to.age / GMeter.TAIL_S).toFloat().coerceIn(0f, 1f)
+            val (ax, ay) = place(from.right, from.up)
+            val (bx, by) = place(to.right, to.up)
+            paint.color = ((fresh * 255).toInt() shl 24) or (RED and 0xFFFFFF)
+            paint.strokeWidth = radius * (0.02f + 0.045f * fresh)
+            c.drawLine(ax, ay, bx, by, paint)
+        }
+        paint.style = Paint.Style.FILL
+        val (dx, dy) = d.g.last().let { place(it.right, it.up) }
+        paint.color = WHITE
+        c.drawCircle(dx, dy, radius * 0.08f, paint)
+        paint.color = RED
+        c.drawCircle(dx, dy, radius * 0.06f, paint)
     }
 
     /** Zero in the middle; slower fills left in red, faster fills right in green. */
@@ -199,7 +266,8 @@ class DashPainter {
     private fun tile(c: Canvas, l: Float, t: Float, r: Float, b: Float, fill: Int) {
         paint.color = fill
         box.set(l, t, r, b)
-        c.drawRoundRect(box, (r - l) * 0.04f, (r - l) * 0.04f, paint)
+        val round = maxOf((r - l) * 0.04f, (b - t) * 0.06f)
+        c.drawRoundRect(box, round, round, paint)
     }
 
     private fun label(c: Canvas, s: String, l: Float, t: Float, r: Float, b: Float, ink: Int) {
@@ -220,15 +288,21 @@ class DashPainter {
     }
 
     private companion object {
+        /** The g-meter's rim. */
+        const val G_SPAN = 1.5f
         const val BLACK = 0xFF000000.toInt()
         const val WHITE = 0xFFFFFFFF.toInt()
         const val GREY = 0xFF9AA0A6.toInt()
+        const val CYAN = 0xFF4DD0FF.toInt()
+        const val DIM = 0xFF50555A.toInt()
         const val TILE = 0xFF1E2124.toInt()
         const val GREEN = 0xFF00C853.toInt()
         const val DARK_GREEN = 0xFF1B8A48.toInt()
         const val PURPLE = 0xFFD070FF.toInt()
         const val DARK_PURPLE = 0xFF9250B4.toInt()
         const val YELLOW = 0xFFFFD600.toInt()
+        const val UNLIT_GREEN = 0xFF00401A.toInt()
+        const val DARK_YELLOW = 0xFF4A3F00.toInt()
         const val RED = 0xFFFF1F1F.toInt()
         const val DARK_RED = 0xFF5A0000.toInt()
         const val AMBER = 0xFFFF9100.toInt()

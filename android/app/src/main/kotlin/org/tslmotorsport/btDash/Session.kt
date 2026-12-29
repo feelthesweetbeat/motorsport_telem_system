@@ -11,6 +11,9 @@ import android.os.SystemClock
 import telemetry.CarState
 import telemetry.DemoStream
 import telemetry.Frame
+import telemetry.GLimits
+import telemetry.GMeter
+import telemetry.GPoint
 import telemetry.Schema
 import telemetry.Sectors
 import telemetry.TelemetryStream
@@ -27,6 +30,7 @@ class Snapshot(
     val link: Link, val schema: Schema?, val frame: Frame?, val frameAt: Long,
     val frames: Long, val crcRejects: Long, val missed: Long, val lastText: String,
     val track: Pair<Int, String>?, val sectors: Sectors?, val car: CarState?,
+    val g: List<GPoint>, val gLimits: List<Double>,
 )
 
 /** Every time the screen went blank and came back, newest first. Kept until the app is closed. */
@@ -40,12 +44,13 @@ object Dropouts {
 }
 
 /** A source of telemetry, decoded on its own thread until [stop]. */
-abstract class Session(name: String, private var link: Link) {
-    @Volatile var latest = Snapshot(link, null, null, 0, 0, 0, 0, "", null, null, null); private set
+abstract class Session(name: String, private var link: Link, private val gLimits: GLimits) {
+    @Volatile var latest = Snapshot(link, null, null, 0, 0, 0, 0, "", null, null, null, emptyList(), emptyList()); private set
     @Volatile protected var stopped = false; private set
 
     private var frame: Frame? = null
     private var frameAt = 0L
+    private val gMeter = GMeter(gLimits)
     private var lastText = ""
     private var schema: Schema? = null         // kept over a dropout, for the greyed-out table
     protected val stream = TelemetryStream(
@@ -71,6 +76,7 @@ abstract class Session(name: String, private var link: Link) {
         bytesSinceFrame = 0
         frame = f
         frameAt = now
+        gMeter.add(f, now, stream.car?.sessions)
     }
 
     private val thread = Thread({
@@ -81,6 +87,9 @@ abstract class Session(name: String, private var link: Link) {
 
     /** Sends the car a command. Its effect shows in [Snapshot.car], or not at all. */
     open fun command(line: String) {}
+
+    /** Starts the g-meter's limits again from here. */
+    fun clearLimits() = gLimits.clear()
 
     fun start() = thread.start()
 
@@ -102,7 +111,8 @@ abstract class Session(name: String, private var link: Link) {
 
     private fun publish() {
         latest = Snapshot(link, schema, frame, frameAt, stream.frames,
-            stream.crcRejects, stream.missed, lastText, stream.track, stream.sectors, stream.car)
+            stream.crcRejects, stream.missed, lastText, stream.track, stream.sectors, stream.car,
+            gMeter.trail, gLimits.g)
     }
 
     companion object {
@@ -112,7 +122,7 @@ abstract class Session(name: String, private var link: Link) {
 }
 
 /** The synthetic car. */
-class DemoSession : Session("demo", Link.DEMO) {
+class DemoSession : Session("demo", Link.DEMO, GLimits()) {
     override fun run() {
         val demo = DemoStream()
         feed(demo.schema)
@@ -126,9 +136,12 @@ class DemoSession : Session("demo", Link.DEMO) {
     }
 }
 
+/** Outlives the connection, which ends whenever the app is left. Gone when the app is closed. */
+private val carLimits = GLimits()
+
 /** The real car, through the paired Bluetooth relay. Reconnects until stopped. */
 @SuppressLint("MissingPermission")              // MainActivity checks before creating one
-class BluetoothSession(private val device: BluetoothDevice) : Session("bluetooth", Link.CONNECTING) {
+class BluetoothSession(private val device: BluetoothDevice) : Session("bluetooth", Link.CONNECTING, carLimits) {
     @Volatile private var socket: BluetoothSocket? = null
 
     override fun run() {

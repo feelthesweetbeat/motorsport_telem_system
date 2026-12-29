@@ -84,7 +84,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val strip = dp(48)
-        dash = DashView(this, strip.toFloat())
+        dash = DashView(this, strip.toFloat()) { session?.clearLimits() }
         status = TextView(this).apply { textSize = 18f }
         driver = TextView(this).apply { textSize = 15f; typeface = Typeface.MONOSPACE; setPadding(0, dp(6), 0, dp(6)) }
         counters = TextView(this).apply { textSize = 13f; typeface = Typeface.MONOSPACE; setLines(2) }
@@ -260,7 +260,7 @@ class MainActivity : Activity() {
     private fun showDriver(s: Snapshot?) {
         val blinkOn = SystemClock.elapsedRealtime() / 250 % 2 == 0L        // 2 Hz, as the HUD
         val values = s?.frame?.values ?: emptyMap()
-        val d = Dash.of(s?.schema, values, stale, s?.track, s?.sectors)
+        val d = Dash.of(s?.schema, values, stale, s?.track, s?.sectors, s?.g ?: emptyList(), s?.gLimits ?: emptyList())
         d.track?.let { status.append("  \u00B7  $it") }
         val car = s?.car.takeIf { !stale }
         homeStatus.text = "${status.text}\n${carText(s, car)}"

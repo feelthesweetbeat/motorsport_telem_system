@@ -76,10 +76,11 @@ Stop ask first; all report done only once the car confirms:
 | Part | Shows |
 |---|---|
 | Status line | the link, then the track the car has detected (from its first crossing of a known start line; needs firmware from 2026-12-24) |
-| FLAG | green, yellow, or flashing red |
-| LAST LAP | m:ss.t, with this lap's time so far under it (NOW) |
+| FLAG | green, yellow or red; a new one flashes for 3 s, then stays lit |
+| LAST LAP | m:ss.t, with this lap's time so far under it |
 | LAP | lap number |
-| CAL | HOLD STILL and its progress, then CAL OK, with the accelerometer's % to go under it |
+| CAL | HOLD STILL and its progress, then CAL OK, with the accelerometer's % to go under it. At 0 % the g-meter takes its place |
+| g-meter | the dot goes where you are pushed: up = braking, down = accelerating, right = left turn, left = right turn. Red tail: the last 5 s. Rings at 0.5, 1 and 1.5 g; anything beyond stays on the rim. Lightly smoothed (0.17 s). Blue curve: the most g so far in each of 72 directions, i.e. the grip shown by these tires today. **Tap to clear it.** A new session, a restart of the car or closing the app also clears it; a dropout does not |
 | PIT | the call and the limit; flashes red and says TOO FAST over the limit |
 | PIT, no call | each sector's reference and live time: white while running, then purple if faster than the reference, green if the session's best, else white. The previous lap's times stay, dimmed, until driven again. Below: best lap this session (since the car was switched on or New session), reference lap, and optimal (the fastest sectors added up). Needs firmware from 2026-12-24 |
 | Bar | `deltaBest`, zero in the middle, 4 s to each side: slower fills left in red, faster fills right in green. The number keeps the true value beyond 4 s |

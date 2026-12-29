@@ -226,6 +226,58 @@ fun main() {
         (sectors.flatMap { listOf(it.ref, it.time) } + listOf(bestLap, refLap, optimal, lapNow)).toSet() }, setOf(null))
     check("demo sectors", Rig().apply { for (k in 0 until 1000) s.feed(demo.tick(k)) }.s.sectors?.optimal, 88.0)
 
+    // The g-meter: braking up, a left turn right, 5 s of tail, nothing until calibrated.
+    fun gf(ms: Long, long: Double, lat: Double, cal: Double = 0.0, wait: Double? = 0.0, replay: Boolean = false) =
+        Frame(ms / 25, ms, replay, false, 4, mapOf("fusedAccLong" to long, "fusedAccLat" to lat, "calHold" to cal) +
+            (wait?.let { mapOf("accelWait" to it) } ?: emptyMap()))
+    fun meter(vararg f: Frame) = GMeter().apply { f.forEach { add(it) } }.trail
+    fun tenths(p: GPoint) = Math.round(p.right * 10) to Math.round(p.up * 10)
+    check("g-meter: braking is up", tenths(meter(gf(100, -9.80665, 0.0)).last()), 0L to 10L)
+    check("g-meter: a left turn is right", tenths(meter(gf(100, 0.0, 9.80665)).last()), 10L to 0L)
+    check("g-meter: not while calibrating, before the accel is used, or on an old car",
+        listOf(gf(100, 1.0, 1.0, cal = 3.0), gf(100, 1.0, 1.0, wait = 40.0), gf(100, 1.0, 1.0, wait = null)).map { meter(it).size }, listOf(0, 0, 0))
+    check("g-meter: cleared if calibration comes back", meter(gf(100, 1.0, 1.0), gf(200, 1.0, 1.0, wait = 9.0)).size, 0)
+    val long = Array(100) { gf(it * 100L, -9.80665, 0.0) }
+    check("g-meter: 5 s of tail", meter(*long).run { Triple(size, first().age, last().age) }, Triple(51, 5.0, 0.0))
+    check("g-meter: a step is followed in half a second", meter(gf(0, 0.0, 0.0), *Array(5) { gf(100L + it * 100, -9.80665, 0.0) }).last().up > 0.94, true)
+    check("g-meter: new tail after a dropout, a restart", listOf(5000L, 50L).map { meter(gf(1000, 1.0, 1.0), gf(1100, 1.0, 1.0), gf(it, 1.0, 1.0)).size }, listOf(1, 1))
+    check("g-meter: replay ignored", meter(gf(100, 1.0, 1.0), gf(200, 1.0, 1.0, replay = true)).size, 1)
+    // The limits: 72 directions from a pure left turn, towards braking.
+    fun limits(vararg p: Pair<Double, Double>) = GLimits().apply { p.forEach { (r, u) -> add(r, u, r, u) } }
+    fun GLimits.bins() = g.withIndex().filter { it.value > 0 }.associate { it.index to Math.round(it.value * 100) }
+    check("limits: left turn, braking, right turn, accelerating",
+        limits(1.0 to 0.0, 0.0 to 1.1, -0.9 to 0.0, 0.0 to -0.5).bins(), mapOf(0 to 100L, 18 to 110L, 36 to 90L, 54 to 50L))
+    check("limits: 5 degrees each, centred", limits(1.0 to 0.04, 1.0 to -0.04, 1.0 to 0.05, 1.0 to -0.05).bins().keys, setOf(0, 1, 71))
+    check("limits: only the most is kept", limits(1.0 to 0.0, 0.4 to 0.0).bins(), mapOf(0 to 100L))
+    check("limits: directions passed between frames count",
+        GLimits().apply { add(1.0, 0.0, 0.0, 1.0) }.bins().run { keys to get(9) }, (0..18).toSet() to 71L)
+    val car = GLimits()
+    fun drive(ms: Long, now: Long, sessions: Int?) = GMeter(car).add(gf(ms, 0.0, 9.80665), now, sessions)
+    fun kept(what: String, want: Boolean, then: () -> Unit) { car.clear(); car.add(0.0, 1.0, 0.0, 1.0); then(); check("limits: $what", 18 in car.bins(), want) }
+    drive(100_000, 500_000, null)
+    kept("kept when the session count is first heard", true) { drive(100_100, 500_100, 2) }
+    kept("kept over a reconnect and 5 s of delay", true) { drive(160_000, 565_000, null); drive(160_100, 565_100, 2) }
+    kept("cleared by a new session", false) { drive(160_200, 560_200, 3) }
+    kept("cleared by a restart", false) { drive(3_000, 570_000, 0) }
+    kept("cleared by a restart while away", false) { drive(900_000, 9_000_000, 0) }
+    check("limits: untouched while calibrating", GMeter().apply { add(gf(100, 9.0, 9.0, wait = 50.0)) }.limits.bins().size, 0)
+    val pts = meter(gf(100, 1.0, 1.0))
+    check("screen g-meter: shown, calibrating, stale", listOf(
+        Dash.of(sch, base, false, g = pts), Dash.of(sch, base + ("accelWait" to 5.0), false, g = pts), Dash.of(sch, base, true, g = pts)
+    ).map { it.g.size }, listOf(1, 0, 0))
+
+    FlagBlink().run {
+        lit('G', 0)
+        check("flag: blinks for 3 s, then stays lit",
+            listOf(1000L, 1249L, 1250L, 1499L, 1500L, 3750L, 3999L, 4000L, 4250L, 60_250L).map { lit('Y', it) },
+            listOf(true, true, false, false, true, false, false, true, true, true))
+        lit(null, 61_000)
+        check("flag: a dropout does not start it again", lit('Y', 62_250), true)
+        lit('G', 63_000)
+        check("flag: every change blinks", listOf('Y' to 70_000L, 'R' to 80_000L, 'G' to 90_000L)
+            .map { (f, t) -> listOf(t, t + 250, t + 3250).map { lit(f, it) } }.toSet(), setOf(listOf(true, false, true)))
+    }
+
     println(if (failed == 0) "vectors: all passed" else "vectors: $failed FAILED")
     if (failed > 0) exitProcess(1)
 }

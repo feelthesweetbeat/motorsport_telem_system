@@ -10,6 +10,10 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-29
+
+App 0.19, driving screen rearranged. Lap number beside the lap times, flag under them. Once calibrated, the CAL box becomes a g-meter: a dot that goes where the driver is pushed, a 5 s red tail, and a curve of the most g in each of 72 directions, cleared by a tap, New session or a car restart. New flags blink for 3 s, then stay lit, red included. No firmware change: the car already sent the accelerations. Layout checked in pictures drawn on the PC and the logic by tests; not yet tried on a phone.
+
 ## 2026-12-28
 
 Converted the project owner's 2024 Laguna Seca AiM Solo logs (8 runs, GPS only, 4 Hz) to car CSVs and replayed them: the car's lap code counts all 23 laps AiM timed on day two, plus each out lap. Moved the Laguna Seca line 21 m back to the checkered line on satellite imagery and put it on the car's card. AiM's line is 121 m earlier; with ours moved there, laps agree within 0.07 s. Fixed the Track Editor's upload, which cut names to 11 characters and so added a second venue instead of replacing; tested on the car.
