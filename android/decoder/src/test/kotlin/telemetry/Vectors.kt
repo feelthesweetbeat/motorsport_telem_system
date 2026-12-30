@@ -299,6 +299,20 @@ fun main() {
             .map { (f, t) -> listOf(t, t + 250, t + 3250).map { lit(f, it) } }.toSet(), setOf(listOf(true, false, true)))
     }
 
+    buildString {
+        val log = PhoneLog(this)
+        val s = Schema(listOf(Channel(0, "a", 0, 1.0, ""), Channel(1, "logOnly", 0, 1.0, ""), Channel(2, "b", 0, 1.0, "")), 0b101)
+        fun f(ms: Long, vararg v: Pair<String, Double>) = Frame(1, ms, false, false, 4, mapOf(*v))
+        log.sensor('A', 5, floatArrayOf(0.5f, -9.75f, 1f))
+        log.fix(6, 1000, 36.5864568, -121.7566466, 200.0, null, 40.25)
+        log.satellites(7, 30, 12, 5)
+        log.car(8, f(900, "a" to 1.0), s)
+        log.car(9, f(1000, "a" to 1.0, "b" to -2.5), s)
+        check("phone log: every kind of line", toString(), "A,5,0.5,-9.75,1.0\n" +
+            "G,6,1000,36.58645680,-121.75664660,200.000,,40.250\nS,7,30,12,5\n" +
+            "H,8,uptimeMs,a,b\nC,8,900,1.0,\nC,9,1000,1.0,-2.5\n")
+    }
+
     println(if (failed == 0) "vectors: all passed" else "vectors: $failed FAILED")
     if (failed > 0) exitProcess(1)
 }

@@ -43,6 +43,7 @@ not in the usual place).
 | `decoder/src/test/.../Vectors.kt` | fixed vectors, including the worked example in the framing doc |
 | `decoder/src/main/.../DriverView.kt` | what the HUD shows, as text lines |
 | `decoder/src/main/.../Dash.kt` | what the driving screen shows; `DashPainter.kt` in `app/` draws it |
+| `decoder/src/main/.../PhoneLog.kt` | the phone log's lines; `PhoneRecorder.kt` in `app/` feeds it |
 | `decoder/src/main/.../Demo.kt` | the synthetic car behind the Demo button |
 | `app/` | the app: one activity, no libraries |
 | `crosscheck.py`, `Crosscheck.kt` | a random stream decoded by Python and Kotlin, every value compared bit for bit |
@@ -70,6 +71,19 @@ Stop ask first; all report done only once the car confirms:
 |---|---|
 | New session | a new log file; clears the session's best lap, best sectors and optimal. Also starts logging if it was stopped. Use it parked: the car stops recording for a few seconds |
 | Stop logging / Start logging | stop closes the log, so the power can be cut without damaging it, and everything else keeps running; start opens a new file and keeps the session's bests |
+
+**Log phone GPS + IMU** (a switch under the buttons, off at first) records the
+phone's own sensors, to find out how well a phone could time laps by itself. The
+dash does not use them. Recording starts when the dash opens (not the demo's) and
+ends with **Back** or when the app is left or the screen is switched off; coming back
+to the dash starts a new file. The status line says **REC**, or **REC, NO GPS**
+without a fix in the last 3 s. It needs the precise Location permission, not the car.
+
+- File: `Download/TSL BT Dash/phone_<date>_<time>.csv` (Android 8 and 9: the app's own folder).
+- Holds the accelerometer and gyro at up to 200 Hz, every GPS fix the phone gives,
+  satellite counts, and every frame from the car with its lap times and position.
+  The lines are described at the top of the file (`PhoneLog.kt`).
+- Roughly 100 MB an hour (estimated). It holds the places you drive: do not commit one.
 
 **Dash** is the driving screen, landscape only:
 

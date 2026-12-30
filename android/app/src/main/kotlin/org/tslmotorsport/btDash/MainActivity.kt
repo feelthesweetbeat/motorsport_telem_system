@@ -30,6 +30,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
@@ -51,6 +52,9 @@ class MainActivity : Activity() {
     private lateinit var disconnect: Button
     private lateinit var newSession: Button
     private lateinit var logging: Button
+    private lateinit var phoneLog: Switch
+    private lateinit var phoneLogText: TextView
+    @Volatile private var recorder: PhoneRecorder? = null
     private var asked: Asked? = null
     private lateinit var back: Button
     private var backCallback: Any? = null                  // OnBackInvokedCallback, Android 13+
@@ -110,6 +114,15 @@ class MainActivity : Activity() {
             if (session?.latest?.car?.logging == true) confirm(R.string.stop_logging, R.string.stop_logging_ask, Command.STOP)
             else command(Command.START)
         }
+        phoneLog = Switch(this).apply {
+            setText(R.string.phone_log); textSize = 16f
+            isChecked = prefs().getBoolean(PHONE_LOG, false)
+            setOnCheckedChangeListener { _, on ->
+                prefs().edit().putBoolean(PHONE_LOG, on).apply()
+                if (on) mayLocate()
+            }
+        }
+        phoneLogText = TextView(this).apply { setText(R.string.phone_log_hint); textSize = 13f; alpha = 0.7f; setPadding(dp(16), 0, 0, 0) }
         home = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -118,10 +131,15 @@ class MainActivity : Activity() {
                 text = getString(R.string.version, version); textSize = 12f; alpha = 0.6f; gravity = Gravity.CENTER
             })
             addView(homeStatus)
-            addView(row(dp(110), button(R.string.device, 24f) { askThenListDevices() },
+            addView(row(dp(90), button(R.string.device, 24f) { askThenListDevices() },
                 button(R.string.demo, 24f) { begin(DemoSession()); open(dash) },
-                button(R.string.dash, 24f) { resumeLastDevice(); open(dash) }))
+                button(R.string.dash, 24f) { resumeLastDevice(); open(dash); startPhoneLog() }))
             addView(row(dp(52), newSession, logging, button(R.string.details, 14f) { resumeLastDevice(); open(details) }, disconnect))
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                addView(phoneLog, LinearLayout.LayoutParams(wrap, dp(44)))
+                addView(phoneLogText)
+            })
         }
         val left = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -177,6 +195,7 @@ class MainActivity : Activity() {
 
     /** The car stays connected behind the start screen; the demo ends. */
     private fun goHome() {
+        stopPhoneLog()
         if (session is DemoSession) {
             end()
             resumeLastDevice()
@@ -216,12 +235,14 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         resumeLastDevice()
+        if (dash.visibility == View.VISIBLE) startPhoneLog()
         handler.post(refresh)
     }
 
     override fun onStop() {
         super.onStop()
         handler.removeCallbacks(refresh)
+        stopPhoneLog()              // Android gives an app in the background no sensors
         end()
     }
 
@@ -229,9 +250,9 @@ class MainActivity : Activity() {
         end()
         rate.clear()
         shown = null
+        if (s !is DemoSession) s.tap = { f, schema -> recorder?.car(f, schema) }
         session = s.also { it.start() }
-        // The HUD never sleeps, so neither does this while it has a source.
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        keepAwake()
     }
 
     private fun end() {
@@ -239,9 +260,37 @@ class MainActivity : Activity() {
         session = null
         asked = null
         stale = true
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        keepAwake()
         showIdle()
         rows.notifyDataSetChanged()
+    }
+
+    /** The HUD never sleeps, so neither does this while it has a source or is recording. */
+    private fun keepAwake() {
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (session != null || recorder != null) window.addFlags(flag) else window.clearFlags(flag)
+    }
+
+    // ---- the phone's own GPS and IMU ----
+
+    private fun startPhoneLog() {
+        if (!phoneLog.isChecked || recorder != null || session is DemoSession || !mayLocate()) return
+        if (!PhoneRecorder.gpsOn(this)) tell(R.string.phone_log_gps_off)
+        recorder = PhoneRecorder(this, version) { phoneLogText.text = it }
+        keepAwake()
+    }
+
+    private fun stopPhoneLog() {
+        recorder?.stop()
+        recorder = null
+        keepAwake()
+    }
+
+    /** Asks if not; the answer comes to [onRequestPermissionsResult]. */
+    private fun mayLocate(): Boolean {
+        if (PhoneRecorder.allowed(this)) return true
+        requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), ASK_LOCATION)
+        return false
     }
 
     /** Disconnect pressed: also do not reconnect to the car next time the app opens. */
@@ -262,6 +311,13 @@ class MainActivity : Activity() {
         val values = s?.frame?.values ?: emptyMap()
         val d = Dash.of(s?.schema, values, stale, s?.track, s?.sectors, s?.g ?: emptyList(), s?.gLimits ?: emptyList())
         d.track?.let { status.append("  \u00B7  $it") }
+        recorder?.let {
+            status.append("  \u00B7  " + getString(when {
+                it.failed -> R.string.phone_log_failed_short
+                it.hasGps -> R.string.phone_log_on
+                else -> R.string.phone_log_no_gps
+            }))
+        }
         val car = s?.car.takeIf { !stale }
         homeStatus.text = "${status.text}\n${carText(s, car)}"
         disconnect.isEnabled = session != null
@@ -352,6 +408,12 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        if (code == ASK_LOCATION) {
+            if (results.isEmpty()) return               // interrupted, not answered
+            if (!PhoneRecorder.allowed(this)) { phoneLog.isChecked = false; tell(R.string.phone_log_permission) }
+            else if (dash.visibility == View.VISIBLE) startPhoneLog()
+            return
+        }
         if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) listDevices()
         else if (results.isNotEmpty()) tell(R.string.no_permission)
     }
@@ -385,7 +447,7 @@ class MainActivity : Activity() {
         if (devices.isEmpty()) { tell(R.string.none_paired); return }
         AlertDialog.Builder(this)
             .setTitle(R.string.paired_title)
-            .setItems(devices.map { it.name ?: it.address }.toTypedArray()) { _, i -> connect(devices[i]); open(dash) }
+            .setItems(devices.map { it.name ?: it.address }.toTypedArray()) { _, i -> connect(devices[i]); open(dash); startPhoneLog() }
             .setNegativeButton(R.string.close, null)
             .show()
     }
@@ -431,5 +493,7 @@ class MainActivity : Activity() {
         const val REFRESH_MS = 100L
         const val ANSWER_MS = 10_000L           // opening a log can hold the car up for seconds
         const val LAST_DEVICE = "lastDevice"
+        const val PHONE_LOG = "phoneLog"
+        const val ASK_LOCATION = 2
     }
 }

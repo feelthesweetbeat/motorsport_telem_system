@@ -49,6 +49,9 @@ abstract class Session(name: String, private var link: Link, private val gLimits
     @Volatile var latest = Snapshot(link, null, null, 0, 0, 0, 0, "", null, null, null, emptyList(), emptyList()); private set
     @Volatile protected var stopped = false; private set
 
+    /** Sees every frame, on the decoder's thread. */
+    @Volatile var tap: ((Frame, Schema?) -> Unit)? = null
+
     private var frame: Frame? = null
     private var frameAt = 0L
     private val gMeter = GMeter(gLimits)
@@ -78,6 +81,7 @@ abstract class Session(name: String, private var link: Link, private val gLimits
         frame = f
         frameAt = now
         gMeter.add(f, now, stream.car?.sessions)
+        tap?.invoke(f, schema)
     }
 
     private val thread = Thread({
