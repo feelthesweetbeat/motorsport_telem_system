@@ -25,6 +25,9 @@
     <string name="no_permission">Allow \"Nearby devices\" for this app to see paired devices.</string>
     <string name="new_session">New session</string>
     <string name="new_session_ask">Starts a new log file and clears this session\'s best lap, best sectors and optimal. The reference lap stays.\n\nDo this parked: the car stops recording for a few seconds.</string>
+    <string name="new_session_ask_phone">Clears this session\'s best lap, best sectors, optimal and grip curve on the phone. The reference lap stays.</string>
+    <string name="recalibrate">Recalibrate</string>
+    <string name="recalibrate_ask">Starts the calibration of the phone\'s accelerometer again. Do this if the phone was turned in its mount.\n\nPark for 5 seconds, then speed up, brake and turn for about 50.</string>
     <string name="new_session_done">New session started</string>
     <string name="new_session_no_log">New session started, but the car is NOT logging. Check its SD card.</string>
     <string name="stop_logging">Stop logging</string>
@@ -39,7 +42,6 @@
     <string name="car_old">This car\'s firmware is too old for New session and Stop logging</string>
     <string name="car_silent">The car did not confirm. Check the status and try again.</string>
     <string name="phone_log">Log phone GPS + IMU</string>
-    <string name="phone_g">G-meter from phone</string>
     <string name="phone_g_on">PHONE G</string>
     <string name="phone_g_no_gps">PHONE G, NO GPS</string>
     <string name="phone_log_hint">The log starts with the dash and ends with Back</string>
@@ -50,6 +52,19 @@
     <string name="phone_log_saved">Saved %1$s: %2$.1f MB, %3$d GPS fixes, %4$.1f Hz</string>
     <string name="phone_log_permission">The phone\'s GPS needs this app\'s Location permission, set to precise.</string>
     <string name="phone_log_gps_off">Location is off on this phone, so there is no phone GPS.</string>
+    <string name="tracks">Tracks</string>
+    <string name="tracks_none">Choose the folder on this phone that holds the car\'s track files (.TRK): a copy of TRACKS from its SD card. Reference laps are saved there too.</string>
+    <string name="tracks_empty">No track files (.TRK) in this folder</string>
+    <string name="tracks_choose">Choose folder</string>
+    <string name="tracks_reload">Reload</string>
+    <string name="tracks_no_picker">This phone has no folder picker</string>
+    <string name="track_ref">reference %1$s</string>
+    <string name="track_no_ref">no reference</string>
+    <string name="ref_not_saved">%1$s could NOT be saved. Check the Tracks folder.</string>
+    <string name="phone_laps_on">PHONE LAPS</string>
+    <string name="phone_laps_live">PHONE LAPS, LIVE</string>
+    <string name="phone_laps_no_tracks">PHONE LAPS, NO TRACKS</string>
+    <string name="phone_laps_log">Laps, by the phone and by the car (early = as first shown):</string>
     <string name="cancel">Cancel</string>
     <string name="close">Close</string>
 </resources>

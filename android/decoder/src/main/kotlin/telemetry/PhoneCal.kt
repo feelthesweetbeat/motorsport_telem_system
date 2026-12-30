@@ -42,6 +42,8 @@ class PhoneCal {
     private val stillAccel = DoubleArray(3)
     private var stillGyros = 0
     private var stillAccels = 0
+    /** The gyro's and accelerometer's means of the first half. */
+    private var firstHalf: Pair<DoubleArray, DoubleArray>? = null
     private var badFrom = -1L
     private var firstNs = -1L
     private var lastNs = 0L
@@ -72,6 +74,12 @@ class PhoneCal {
 
     private val sum = DoubleArray(3)             // since the last take()
     private var sums = 0
+
+    /** What [STILL_S] seconds parked have shown: the gyro's bias (rad/s) and the accelerometer's mean (m/s²), in the phone's axes. */
+    class Rest(val ns: Long, val gyro: DoubleArray, val accel: DoubleArray)
+
+    /** The latest; a new one every [STILL_S] while parked. */
+    var rest: Rest? = null; private set
 
     /** Forward is known and the accelerometer is in use. */
     var ready = false; private set
@@ -154,6 +162,7 @@ class PhoneCal {
         stillFrom = -1; badFrom = -1
         stillGyro.fill(0.0); stillAccel.fill(0.0)
         stillGyros = 0; stillAccels = 0
+        firstHalf = null
     }
 
     /** As the car does: against the running mean, and one bad reading only pauses it. */
@@ -169,13 +178,21 @@ class PhoneCal {
         badFrom = -1
         if (stillFrom < 0) stillFrom = ns
         addTo(stillGyro, w); stillGyros++
+        if (firstHalf == null && stillAccels > 0 && ns - stillFrom >= STILL_S * 5e8)
+            firstHalf = DoubleArray(3) { stillGyro[it] / stillGyros } to DoubleArray(3) { stillAccel[it] / stillAccels }
         if (ns - stillFrom < STILL_S * 1e9 || stillGyros < STILL_SAMPLES || stillAccels < STILL_SAMPLES) return
 
-        for (i in 0..2) bias[i] = stillGyro[i] / stillGyros
+        val w1 = DoubleArray(3) { stillGyro[it] / stillGyros }
         val a = DoubleArray(3) { stillAccel[it] / stillAccels }
+        val half = firstHalf
         clearStill()
+        // Creeping round a slow bend looks still to the test above, and its turning would be taken for bias.
+        // The whole's mean is half as far from the first half's as the second half's is.
+        if (half == null || (0..2).any { abs(w1[it] - half.first[it]) * 2 > HALVES_GYRO || abs(a[it] - half.second[it]) * 2 > HALVES_ACCEL }) return
+        w1.copyInto(bias)
         val size = sqrt(dot(a, a))
         if (size < 0.5 * G0 || size > 1.5 * G0) return
+        rest = Rest(ns, bias.copyOf(), a.copyOf())
         for (i in 0..2) a[i] /= size
         val before = up
         if (before != null) {
@@ -288,7 +305,10 @@ class PhoneCal {
         /** Summed over the axes. The car allows 29 deg/s, for its torn readings; a phone has none. */
         private const val STILL_GYRO = 6 * PI / 180
         private const val HOLD_MAX_S = 30
-        private const val PARKED_MPS = 3.0 * 0.44704
+        /** The car's is 3 mph, but at that a slow bend passes for parked. */
+        private const val PARKED_MPS = 0.5
+        private const val HALVES_GYRO = 0.3 * PI / 180
+        private const val HALVES_ACCEL = 0.15
         private const val FIX_OLD_S = 3
         private const val MOVED_RAD = 10 * PI / 180
 

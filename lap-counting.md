@@ -2,8 +2,9 @@
 
 The exact rules, since 2026-12-27. The code is `lapEngine()`, `lapBegin()` and
 `lapComplete()` in `tsl_daq_tlm_hud.ino`, and `start_line_events()` in
-`gui/laptiming.py` for Lap Analysis, the Track Editor and the Estimator tab.
-**Change one and change the other, and this file.** Geometry, position sources
+`gui/laptiming.py` for Lap Analysis, the Track Editor and the Estimator tab, and
+`LapEngine.kt` in `android/decoder` for the app. **Change one and change the others,
+and this file.** Geometry, position sources
 and track files are in `estimator.md` section 10.
 
 The aim, set by the project owner: **an extra lap is better than a missed one,
@@ -32,6 +33,9 @@ of travel, `lateral` the distance to the side of its marker.
 The time is interpolated between the two fixes. Crossing backwards is nothing.
 A crossing is **clean** if the speed is at least 5 mph and the two fixes are at
 most 500 ms apart.
+
+The app fills in between the fixes of the phone's own 1 Hz GPS (`FixCurve.kt`) before these
+rules see them, up to 2.5 s apart, so there the 500 ms does not apply to the real fixes.
 
 ## 2. When a crossing counts a lap
 

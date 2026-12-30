@@ -47,6 +47,193 @@ private fun schemaText(skip: Int = -1) = buildString {
 
 private val EXAMPLE = hex("A5 5A 15 30 E8 03 00 00 A8 61 00 00 20 00 00 00 00 02 00 00 AB 11 A7 11 15 EB")
 
+/** A 2000 m square lap near Laguna Seca, driven round at a steady speed with 20 fixes a second. */
+private class LapDrive {
+    val mLat = metresPerDegree(36.58).first; val mLon = metresPerDegree(36.58).second
+    fun xy(s: Double): Pair<Double, Double> {
+        val d = ((s % 2000) + 2000) % 2000
+        return when { d < 500 -> 0.0 to d; d < 1000 -> d - 500 to 500.0; d < 1500 -> 500.0 to 1500 - d; else -> 2000 - d to 0.0 }
+    }
+    fun trk(name: String, back: Boolean = false, crc: Int? = null): String {
+        val p = List(400) { xy(if (back) -it * 5.0 else it * 5.0) }.let { l -> l.map { (it.first * 10).toInt() } to l.map { (it.second * 10).toInt() } }
+        val all = p.first + p.second
+        val c = crc ?: crc16(ByteArray(all.size * 2) { (all[it / 2] shr (8 * (it % 2))).toByte() })
+        // The line is 100 m along the first side.
+        return "# test\nVENUE $name\nORIGIN 36.58 -121.75\nSPACING 5\nLENGTH 2000\nPOINTS 400\nWINDOW 8\n" +
+            "LINE ${36.58 + 100 / mLat} -121.75 ${if (back) 180 else 0} 20\nSECTORS 600 1300\nCRC ${c.toString(16)}\nXY\n" +
+            p.first.zip(p.second).joinToString("\n") { "${it.first} ${it.second}" } + "\n"
+    }
+    val tracks = listOf(TrackFile.parse("SQUARE.TRK", trk("square")), TrackFile.parse("SQUAREV.TRK", trk("square_rev", true)))
+    val done = ArrayList<LapDone>()
+    val refs = ArrayList<RefLap>()
+    fun engine(r: Map<String, RefLap> = emptyMap()) = LapEngine(tracks, r, { refs += it }, { done += it })
+    var e = engine()
+    var ms = 1000L
+    var s = 0.0
+
+    fun fix(mps: Double, aside: Double = 0.0) {
+        val (x, y) = xy(s)
+        e.fix(ms, Fix(36.58 + y / mLat, -121.75 + (x + aside) / mLon, mps / 0.44704))
+        ms += 50
+    }
+    /** Drives [metres] at [mps] m/s; backwards if negative. */
+    fun go(metres: Double, mps: Double) { val end = s + metres; while (if (metres > 0) s < end - 1e-6 else s > end + 1e-6) { s += mps * 0.05; fix(kotlin.math.abs(mps)) } }
+}
+
+private fun lapEngine() {
+    fun bad(text: String) = try { TrackFile.parse("X.TRK", text); "read" } catch (e: TrackFile.Companion.Bad) { e.message }
+    LapDrive().run {
+        check("track file: read", tracks[0].run { listOf(name, length, sectors) }, listOf("square", 2000.0, 600.0 to 1300.0))
+        check("track file: CRC", bad(trk("x", crc = 0x1234)), "damaged: its CRC does not match")
+        check("track file: cut short", bad(trk("x").trim().substringBeforeLast("\n")), "399 points, not 400")
+        check("track file: no line", bad(trk("x").replace("LINE", "LIME")), "no usable LINE")
+
+        check("laps: nothing yet", e.view().run { listOf(track, lap, elapsed, delta) }, listOf(null, 0, null, null))
+        go(200.0, 40.0)
+        check("laps: track found at the line", e.view().run { listOf(track, elapsed, sectors.run { this!!.running }) }, listOf("square", 2.5, 0))
+        go(2000.0, 40.0)
+        check("laps: one lap", done.map { listOf(it.number, it.ms, it.sectors.toList(), it.record) }, listOf(listOf(1, 50000L, listOf(15000L, 17500L, 17500L), true)))
+        check("laps: it became the reference", refs.map { it.track to it.lapMs }, listOf("square" to 50000L))
+        val csv = refs[0].toCsv()
+        check("reference: read back", RefLap.parse(csv)?.run { listOf(track, lapMs, sectors, points.contentEquals(refs[0].points)) }, listOf("square", 50000L, 600.0 to 1300.0, true))
+        check("reference: a changed digit", RefLap.parse(csv.replace("\n1000,2", "\n1000,1")), null)
+        check("reference: that digit was there", "\n1000,2" in csv, true)
+        check("reference: cut short", RefLap.parse(csv.dropLast(30)), null)
+        check("reference: file name", RefLap.fileFor("LAGSECCW.TRK"), "LAGSECCW_refLap.csv")
+        go(1000.0, 50.0)
+        val v = e.view()
+        check("laps: faster than the reference", Math.round(v.delta!! * 10) / 10.0, -5.0)
+        check("laps: sector 1 beat it", v.sectors!!.run { listOf(running, times[0], marks[0], refLap) }, listOf(1, 12.5, 2, 50.0))
+        go(1000.0, 50.0)
+        check("laps: new reference", refs.size to done.size, 2 to 2)
+        go(1850.0, 40.0); go(44.0, 4.0)
+        for (i in 0 until 2000) { s = 6100 - 5 * kotlin.math.cos(i / 7.0); fix(0.2) }      // parked on the line, position wandering
+        check("laps: parked on the line counts once, and is no record", done.size to done.last().record, 3 to false)
+        e.newSession()
+        check("laps: new session clears the bests", e.view().sectors!!.run { listOf(best, optimal, running, refLap) }, listOf(null, null, null, 40.5))
+        go(4000.0, 40.0)
+        check("laps: the next lap counts towards it", e.view().sectors!!.best, 50.0)
+        ms -= 1_000_000
+        go(2000.0, 40.0)
+        check("laps: clock gone back starts over", done.size, 5)
+    }
+    LapDrive().run {
+        s = 600.0
+        go(-1000.0, -40.0)
+        check("laps: the other way round is the other track", e.view().track, "square_rev")
+    }
+    LapDrive().run {
+        e = engine(mapOf("square" to RefLap("square", 30000, IntArray(200) { (it + 1) * 15 }, null)))
+        go(2200.0, 40.0)
+        check("laps: a slower lap leaves the reference", listOf(done.size, refs.size, e.view().sectors!!.refLap), listOf(1, 0, 30.0))
+        val b = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        b.putInt(0x424C3035).put("square".toByteArray().copyOf(20)).putInt(77076).putShort(2).putShort(0).putFloat(5f).putFloat(9f).putShort(100).putShort(200)
+        check("reference: the car's file", RefLap.parseCar(b.array())?.run { listOf(track, lapMs, points.toList(), sectors) }, listOf("square", 77076L, listOf(100, 200), 5.0 to 9.0))
+    }
+    ArrayList<Pair<Long, Fix>>().let { got ->
+        // Round a 100 m circle at 20 m/s with a fix a second.
+        val c = FixCurve { ms, f -> got += ms to f }
+        val (mLat, mLon) = metresPerDegree(36.58)
+        fun at(s: Double) = 36.58 + 100 * kotlin.math.sin(s / 5) / mLat to -121.75 + 100 * kotlin.math.cos(s / 5) / mLon
+        for (i in 0..5) at(i.toDouble()).let { (la, lo) -> c.fix(i * 1000L, la, lo, 20.0, -Math.toDegrees(i / 5.0), 5.0) }
+        val worst = got.maxOf { (ms, f) -> at(ms / 1000.0).let { (la, lo) -> Math.hypot((f.lat - la) * mLat, (f.lon - lo) * mLon) } }
+        check("slow gps: 20 points a second between fixes", got.map { it.first }, (0..100).map { it * 50L })
+        check("slow gps: on the circle within 1 cm", worst < 0.01, true)
+        check("slow gps: speed", got.all { kotlin.math.abs(it.second.mph * 0.44704 - 20) < 1e-9 }, true)
+        c.fix(5100, 40.0, -121.75, 20.0, 0.0, 60.0)
+        c.fix(9000, 36.58, -121.75, 1.0, null, 5.0)
+        check("slow gps: a poor fix is left out, a gap is not filled", got.drop(101).map { it.first }, listOf(9000L))
+        c.fix(10000, 36.58 + 1 / mLat, -121.75, 1.0, 90.0, 5.0)
+        check("slow gps: straight at a crawl", got.last().second.lon to got.size, -121.75 to 122)
+    }
+    val laps = LapView("square", 4, 50.0, 12.0, 1.0, -0.4, null)
+    val d = Dash.of(null, emptyMap(), true, laps = laps)
+    check("dash: laps from the phone", listOf(d.track, d.lap, d.lastLap, d.lapNow, d.deltaText), listOf("square", 4, "0:50.0", "0:12.0", "-0.4"))
+    check("dash: phone laps unknown are blank", Dash.of(null, emptyMap(), true, laps = LapView.NONE).run { listOf(track, lap, lastLap, lapNow, delta) }, List(5) { null })
+}
+
+/**
+ * Laps of a circle, 2000 m round, with everything wrong that [Ins] is to find: biases, scales, an odd
+ * mounting, and a parking place on a slope. One exact fix a second, which arrives 0.2 s late.
+ */
+private fun ins() {
+    val r = 1000 / kotlin.math.PI
+    val (mLat, mLon) = metresPerDegree(36.58)
+    fun xy(s: Double) = r * kotlin.math.cos(s / r) to r * kotlin.math.sin(s / r)
+    val p = List(400) { xy(it * 5.0) }.let { l -> l.map { Math.round(it.first * 10).toInt() } + l.map { Math.round(it.second * 10).toInt() } }
+    val crc = crc16(ByteArray(p.size * 2) { (p[it / 2] shr (8 * (it % 2))).toByte() })
+    // The line is a quarter of the way round, where the car heads west.
+    val trk = "# test\nVENUE circle\nORIGIN 36.58 -121.75\nSPACING 5\nLENGTH 2000\nPOINTS 400\nWINDOW 8\n" +
+        "LINE ${36.58 + r / mLat} -121.75 270 20\nSECTORS 600 1300\nCRC ${crc.toString(16)}\nXY\n" + (0 until 400).joinToString("\n") { "${p[it]} ${p[it + 400]}" } + "\n"
+    val track = TrackFile.parse("CIRCLE.TRK", trk)
+
+    val m = PhoneDrive()
+    val cal = PhoneCal()
+    val early = ArrayList<Pair<Double, LapDone>>(); val exact = ArrayList<Pair<Double, LapDone>>()
+    var t = 0.0
+    val timer = PhoneTimer(listOf(track), onLap = { exact += t to it }, onEarly = { early += t to it })
+    var worst = 0.0
+    var s = 0.0; var v = 0.0
+    val past = ArrayDeque<DoubleArray>()
+    val ins = Ins { ms, f ->
+        val (x, y) = xy(s)
+        if (t > 120) worst = maxOf(worst, Math.hypot((f.lat - 36.58) * mLat - y, (f.lon + 121.75) * mLon - x))
+        check(kotlin.math.abs(ms / 1000.0 - t) < 0.02)
+    }
+    val aBias = doubleArrayOf(0.10, -0.08, 0.12); val gBias = doubleArrayOf(0.020, -0.010, 0.015)
+    val aScale = doubleArrayOf(1.004, 0.997, 1.003); val gScale = doubleArrayOf(0.995, 1.004, 1.005)
+    val crossings = ArrayList<Double>()
+    var shownAt: Double? = null
+    var slope = 0.05
+    while (t < 330) {
+        t += 0.01
+        val a = if (t < 8) 0.0 else if (v < 25 && t < 20) 3.0 else 2.5 * kotlin.math.cos(t / 3)
+        if (t > 8 && slope > 0) slope = maxOf(0.0, slope - 0.0002)        // the slope runs out as it drives off
+        val s0 = s
+        s += v * 0.01 + a * 0.00005; v += a * 0.01
+        if ((s0 - 500).mod(2000.0) > 1900 && (s - 500).mod(2000.0) < 100) crossings += t
+        // Nose up by the slope: the car's axes against gravity, and the turning that takes.
+        val g = 9.80
+        val pitch = if (t > 8 && slope > 0) 0.02 else 0.0                 // rad/s, nose coming down
+        val f = DoubleArray(3) { a * m.fwd[it] + v * v / r * m.left[it] + g * (kotlin.math.cos(slope) * m.up[it] + kotlin.math.sin(slope) * m.fwd[it]) }
+        val w = DoubleArray(3) { v / r * m.up[it] + pitch * m.left[it] }
+        val ns = Math.round(t * 1e9)
+        val fx = DoubleArray(3) { f[it] * aScale[it] + aBias[it] }; val wx = DoubleArray(3) { w[it] * gScale[it] + gBias[it] }
+        cal.accel(ns, fx[0], fx[1], fx[2]); cal.gyro(ns, wx[0], wx[1], wx[2])
+        ins.rest(cal.rest); ins.accel(ns, fx[0], fx[1], fx[2]); ins.gyro(ns, wx[0], wx[1], wx[2])
+        timer.accel(ns, fx[0], fx[1], fx[2]); timer.gyro(ns, wx[0], wx[1], wx[2], cal.rest)
+        if (Math.round(t * 100) % 100 == 0L) past.addLast(doubleArrayOf(t, s, v))
+        if (past.isNotEmpty() && t - past.first()[0] > 0.195) {
+            val (at, sf, vf) = past.removeFirst()
+            val (x, y) = xy(sf)
+            val course = Math.toDegrees(-sf / r).mod(360.0)
+            cal.fix(Math.round(at * 1e9), vf)
+            ins.fix(Math.round(at * 1e9), 36.58 + y / mLat, -121.75 + x / mLon, 100.0, vf, course.takeIf { vf > 1 }, 4.0)
+            timer.fix(Math.round(at * 1e9), 36.58 + y / mLat, -121.75 + x / mLon, 100.0, vf, course.takeIf { vf > 1 }, 4.0)
+        }
+        if (shownAt == null && crossings.size == 3 && timer.view(ns / 1_000_000).lap == 2) shownAt = t
+    }
+    println("    ins: off by %.2f m at most, gyro bias off by %.5f rad/s".format(worst, (0..2).maxOf { kotlin.math.abs(ins.sensorErrors[3 + it] - gBias[it]) }) +
+        ", early laps off by ${early.zip(crossings.zipWithNext { a, b -> b - a }).map { (l, tr) -> Math.round(l.second.ms - tr * 1000) }} ms")
+    check("ins: running, never lost", ins.phase to ins.reopened, Ins.Phase.RUNNING to 0)
+    check("ins: within 1 m between fixes", worst < 1.0, true)
+    // Always turning left at much the same rate, a scale error and a bias look alike.
+    check("ins: gyro bias within 0.06 deg/s", (0..2).all { kotlin.math.abs(ins.sensorErrors[3 + it] - gBias[it]) < 0.001 }, true)
+    val truth = crossings.zipWithNext { a, b -> (b - a) * 1000 }
+    check("timer: laps counted by both", early.size to exact.size, truth.size to truth.size)
+    check("timer: exact laps within 15 ms", exact.zip(truth).all { (l, tr) -> kotlin.math.abs(l.second.ms - tr) < 15 }, true)
+    check("timer: early laps within 40 ms", early.zip(truth).all { (l, tr) -> kotlin.math.abs(l.second.ms - tr) < 40 }, true)
+    check("timer: early at the line, exact within 1.3 s", early.zip(exact).zip(crossings.drop(1)).all { (l, c) -> l.first.first - c < 0.12 && l.second.first - c < 1.3 }, true)
+    check("timer: the dash has the lap at once", shownAt!! - crossings[2] < 0.12, true)
+    val e = timer.view(Math.round(t * 1000))
+    check("timer: the last lap shown is the exact one", e.lastLap, exact.last().second.ms / 1000.0)
+    // The car sends positions: they count, and the phone's do not show.
+    timer.carFix(Math.round(t * 1000) + 10, Fix(36.58, -121.75, 50.0), null)
+    check("timer: the car's positions come first", timer.view(Math.round(t * 1000) + 10).lap, exact.size)
+    timer.forget()
+    check("timer: a moved phone finds itself again", timer.live, false)
+}
+
 /** A drive with the phone mounted any old way, parked on a slope, with one GPS fix a second. */
 private class PhoneDrive(val cal: PhoneCal = PhoneCal()) {
     // Forward, left and up in the phone's axes.
@@ -83,8 +270,12 @@ private class PhoneDrive(val cal: PhoneCal = PhoneCal()) {
 
 private fun phoneCal() {
     PhoneDrive().run {
+        go(60.0, { if (it < 1) 1.0 else 0.0 }, { 0.03 })
+        check("phone cal: creeping round a bend is not parked", cal.rest, null)
+    }
+    PhoneDrive().run {
         check("phone cal: to do at first", cal.calHold to cal.accelWait, 8 to 100)
-        park(2.6)
+        park(2.6, slope = 0.07)
         check("phone cal: counts down", cal.calHold, 4)
         park(3.0, slope = 0.07)
         check("phone cal: parked for 5 s is enough", cal.calHold to cal.accelWait, 0 to 100)
@@ -100,7 +291,7 @@ private fun phoneCal() {
         brake(); park()
         check("phone cal: kept at a stop", cal.ready to cal.restarts, true to 0)
         up = unit(-0.8, 0.5, 0.3); fwd = unit(0.5, 0.8, 0.0)
-        park(7.0)
+        park(11.0)
         check("phone cal: a remounted phone starts over", listOf(cal.ready, cal.restarts, cal.calHold), listOf(false, 1, 0))
         drive(180.0)
         check("phone cal: and finds forward again", cal.axes?.let { off(it[0], fwd) < 2 && off(it[2], up) < 2 }, true)
@@ -397,7 +588,10 @@ fun main() {
         check("phone gps: location off", row(5000).take(2), listOf("LOCATION OFF", "-"))
     }
 
+    lapEngine()
+
     phoneCal()
+    ins()
     val fromPhone = Dash.of(null, emptyMap(), true, phone = PhoneMotion(0, 0, listOf(GPoint(0.5, 0.0, 0.0)), GLimits().all))
     check("phone g-meter: shown without the car", listOf(fromPhone.g.size, fromPhone.calLeft, fromPhone.lap), listOf(1, 0, null))
     val waiting = Dash.of(sch, base, false, g = pts, phone = PhoneMotion(0, 40, pts, GLimits().all))

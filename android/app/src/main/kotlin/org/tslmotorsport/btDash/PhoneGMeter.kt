@@ -36,10 +36,10 @@ private val phoneLimits = GLimits()
 
 /**
  * The g-meter and calibration from the phone's own sensors. Runs between [start]
- * and [stop], on the UI thread throughout. [car] is asked for the car's lap and
- * session numbers, which it has no other way to know.
+ * and [stop], on the UI thread throughout. Its fixes also go to [PhoneLaps], which
+ * says when a lap or a session ends.
  */
-class PhoneGMeter(private val context: Context, private val car: () -> Pair<Double?, Int?>) {
+class PhoneGMeter(private val context: Context) {
     private val sensors = context.getSystemService(SensorManager::class.java)
     private val location = context.getSystemService(LocationManager::class.java)
     private var meter = GMeter(phoneLimits)
@@ -48,6 +48,8 @@ class PhoneGMeter(private val context: Context, private val car: () -> Pair<Doub
     private var heardAt = 0L
     private var fixAt = 0L
     var running = false; private set
+    /** Started with the permission to use the GPS. */
+    var located = false; private set
     val hasGps get() = fixAt != 0L && SystemClock.elapsedRealtime() - fixAt < 3000
 
     private val sensorListener = object : SensorEventListener {
@@ -57,17 +59,22 @@ class PhoneGMeter(private val context: Context, private val car: () -> Pair<Doub
             val ns = if (abs(now - e.timestamp) < 1_000_000_000L) e.timestamp else now
             heardAt = now / 1_000_000
             val x = e.values[0].toDouble(); val y = e.values[1].toDouble(); val z = e.values[2].toDouble()
-            if (e.sensor.type != Sensor.TYPE_ACCELEROMETER) { phoneCal.gyro(ns, x, y, z); return }
+            if (e.sensor.type != Sensor.TYPE_ACCELEROMETER) {
+                phoneCal.gyro(ns, x, y, z)
+                PhoneLaps.gyro(ns, x, y, z, phoneCal.rest)
+                return
+            }
             phoneCal.accel(ns, x, y, z)
+            PhoneLaps.accel(ns, x, y, z)
             if (ns - drawnNs in 0 until STEP_NS) return
             drawnNs = ns
             if (phoneCal.restarts != restarts) {        // measured while the phone was being moved
                 restarts = phoneCal.restarts
                 phoneLimits.clear()
+                PhoneLaps.forget()
             }
             val g = phoneCal.take()
-            val (lap, sessions) = car()
-            meter.add(ns / 1_000_000, ns / 1_000_000, sessions, g?.first, g?.second, lap)
+            meter.add(ns / 1_000_000, ns / 1_000_000, PhoneLaps.sessions, g?.first, g?.second, PhoneLaps.view.lap?.toDouble())
         }
         override fun onAccuracyChanged(s: Sensor, accuracy: Int) {}
     }
@@ -75,7 +82,10 @@ class PhoneGMeter(private val context: Context, private val car: () -> Pair<Doub
     private val fixListener = object : FixListener() {
         override fun onLocationChanged(l: Location) {
             fixAt = SystemClock.elapsedRealtime()
-            phoneCal.fix(l.elapsedRealtimeNanos, l.speed.toDouble().takeIf { l.hasSpeed() })
+            val speed = l.speed.toDouble().takeIf { l.hasSpeed() }
+            phoneCal.fix(l.elapsedRealtimeNanos, speed)
+            PhoneLaps.phoneFix(l.elapsedRealtimeNanos, l.latitude, l.longitude, l.altitude.takeIf { l.hasAltitude() }, speed,
+                l.bearing.toDouble().takeIf { l.hasBearing() }, l.accuracy.toDouble().takeIf { l.hasAccuracy() })
         }
     }
 
@@ -87,9 +97,10 @@ class PhoneGMeter(private val context: Context, private val car: () -> Pair<Doub
 
     fun clearLimits() = phoneLimits.clear()
 
-    /** Starts the calibration from nothing. */
+    /** Starts the calibration from nothing: for a phone that has been turned in its mount. */
     fun forget() {
         phoneCal = PhoneCal()
+        PhoneLaps.forget()
         restarts = 0
         meter = GMeter(phoneLimits)
     }
@@ -103,7 +114,8 @@ class PhoneGMeter(private val context: Context, private val car: () -> Pair<Doub
         for (s in listOf(sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER),
             sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED) ?: sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)))
             if (s != null) sensors.registerListener(sensorListener, s, SAMPLE_US, main)
-        if (PhoneRecorder.allowed(context)) try {
+        located = PhoneRecorder.allowed(context)
+        if (located) try {
             location.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, fixListener, Looper.getMainLooper())
         } catch (_: SecurityException) {            // withdrawn just now: the status line says there is no GPS
         } catch (_: IllegalArgumentException) { }   // no GPS in this device

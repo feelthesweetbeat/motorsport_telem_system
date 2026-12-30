@@ -45,6 +45,11 @@ class PhoneLog(private val out: Appendable) {
         out.append('\n')
     }
 
+    /** A lap timed by the phone; the car's own are in its frames. */
+    fun lap(ns: Long, l: LapDone) {
+        out.append("L,$ns,${l.number},${l.ms},${l.sectors.joinToString(",")},${if (l.record) 1 else 0}\n")
+    }
+
     companion object {
         const val HEAD =
             "# A,ns,x,y,z                  accelerometer, m/s2, gravity included, phone axes\n" +
@@ -52,6 +57,7 @@ class PhoneLog(private val out: Appendable) {
             "# G,ns,utcMs,lat,lon,alt_m,acc_m,speed_mps,speedAcc_mps,course_deg,courseAcc_deg   phone GPS\n" +
             "# S,ns,seen,used,usedL5       satellites\n" +
             "# H,ns,uptimeMs,names         the car's channels\n" +
-            "# C,ns,uptimeMs,values        a frame from the car; ns is when it arrived\n"
+            "# C,ns,uptimeMs,values        a frame from the car; ns is when it arrived\n" +
+            "# L,ns,lap,ms,s1,s2,s3,record a lap timed by the phone, sectors in ms\n"
     }
 }

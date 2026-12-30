@@ -10,9 +10,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -56,10 +58,7 @@ class MainActivity : Activity() {
     private lateinit var logging: Button
     private lateinit var phoneLog: Switch
     private lateinit var phoneLogText: TextView
-    private lateinit var usePhone: Switch
-    private val phoneG by lazy {
-        PhoneGMeter(this) { session?.latest.let { it?.frame?.values?.get("lapCount") to it?.car?.sessions } }
-    }
+    private val phoneG by lazy { PhoneGMeter(this) }
     @Volatile private var recorder: PhoneRecorder? = null
     private var asked: Asked? = null
     private lateinit var back: Button
@@ -115,10 +114,11 @@ class MainActivity : Activity() {
         homeStatus = TextView(this).apply { textSize = 18f; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(12)) }
         disconnect = button(R.string.disconnect, 14f) { disconnectByHand() }
         newSession = button(R.string.new_session, 14f) {
-            confirm(R.string.new_session, R.string.new_session_ask, Command.NEW)
+            if (carThere()) confirm(R.string.new_session, R.string.new_session_ask) { command(Command.NEW) }
+            else confirm(R.string.new_session, R.string.new_session_ask_phone) { PhoneLaps.newSession(); tell(R.string.new_session_done) }
         }
         logging = button(R.string.stop_logging, 14f) {
-            if (session?.latest?.car?.logging == true) confirm(R.string.stop_logging, R.string.stop_logging_ask, Command.STOP)
+            if (session?.latest?.car?.logging == true) confirm(R.string.stop_logging, R.string.stop_logging_ask) { command(Command.STOP) }
             else command(Command.START)
         }
         phoneLog = Switch(this).apply {
@@ -129,15 +129,9 @@ class MainActivity : Activity() {
                 if (on) mayLocate()
             }
         }
-        usePhone = Switch(this).apply {
-            setText(R.string.phone_g); textSize = 16f
-            isChecked = prefs().getBoolean(PHONE_G, false)
-            setOnCheckedChangeListener { _, on ->
-                prefs().edit().putBoolean(PHONE_G, on).apply()
-                phoneG.forget()
-                if (on) startPhoneG() else phoneG.stop()
-            }
-        }
+        PhoneLaps.onSaveFailed = { Toast.makeText(this, getString(R.string.ref_not_saved, it), Toast.LENGTH_LONG).show() }
+        PhoneLaps.onLap = { recorder?.lap(it) }
+        if (PhoneLaps.tracks == null) loadTracks {}
         phoneLogText = TextView(this).apply { setText(R.string.phone_log_hint); textSize = 12f; alpha = 0.7f; maxLines = 2 }
         home = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -150,13 +144,13 @@ class MainActivity : Activity() {
             addView(row(dp(90), button(R.string.device, 24f) { askThenListDevices() },
                 button(R.string.demo, 24f) { begin(DemoSession()); open(dash) },
                 button(R.string.dash, 24f) { resumeLastDevice(); open(dash); startPhoneLog() }))
-            addView(row(dp(52), newSession, logging, button(R.string.details, 14f) { resumeLastDevice(); open(details) }, disconnect))
+            addView(row(dp(52), newSession, logging, button(R.string.tracks, 14f) { showTracks() }, button(R.string.details, 14f) { resumeLastDevice(); open(details) }, disconnect))
             addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(8), 0, dp(8), 0)
-                for (s in listOf(usePhone, phoneLog))
-                    addView(s, LinearLayout.LayoutParams(wrap, dp(44)).apply { rightMargin = dp(24) })
+                addView(phoneLog, LinearLayout.LayoutParams(wrap, dp(44)).apply { rightMargin = dp(24) })
                 addView(phoneLogText, LinearLayout.LayoutParams(0, wrap, 1f))
+                addView(button(R.string.recalibrate, 14f) { confirm(R.string.recalibrate, R.string.recalibrate_ask) { phoneG.forget() } })
             })
         }
         val left = LinearLayout(this).apply {
@@ -208,6 +202,7 @@ class MainActivity : Activity() {
         for (v in listOf(home, dash, sensors, details)) v.visibility = if (v === screen) View.VISIBLE else View.GONE
         back.visibility = if (screen === home) View.GONE else View.VISIBLE
         root.swipes = driving()
+        if (screen === dash && session !is DemoSession) startPhone()
         if (screen === sensors) {
             mayLocate()
             sensors.start()
@@ -269,7 +264,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         resumeLastDevice()
-        if (usePhone.isChecked) startPhoneG()
+        if (PhoneRecorder.allowed(this)) startPhone()
         if (driving()) startPhoneLog()
         if (sensors.visibility == View.VISIBLE) { sensors.start(); keepAwake() }
         handler.post(refresh)
@@ -288,7 +283,10 @@ class MainActivity : Activity() {
         end()
         rate.clear()
         shown = null
-        if (s !is DemoSession) s.tap = { f, schema -> recorder?.car(f, schema) }
+        if (s !is DemoSession) s.tap = { f, schema ->
+            recorder?.car(f, schema)
+            PhoneLaps.frame(f, s.latest.car)
+        }
         session = s.also { it.start() }
         keepAwake()
     }
@@ -318,15 +316,21 @@ class MainActivity : Activity() {
         keepAwake()
     }
 
-    /** From when the switch is on and the app open, not just the dash: it needs its 5 s parked. */
-    private fun startPhoneG() {
+    /**
+     * The phone's own sensors, for whatever the car does not send. They run while the
+     * app is open, not just on the dash: the calibration needs its 5 s parked.
+     */
+    private fun startPhone() {
+        if (phoneG.running && phoneG.located) return
         mayLocate()                                 // without it there is no GPS, and the status line says so
         phoneG.start()
         keepAwake()
     }
 
-    /** The demo shows its own. */
-    private fun phoneShown() = usePhone.isChecked && session !is DemoSession
+    /** The car's own while it sends anything. The demo shows its own. */
+    private fun phoneShown() = stale && session !is DemoSession
+
+    private fun carThere() = !stale && session?.latest?.car != null
 
     private fun stopPhoneLog() {
         recorder?.stop()
@@ -349,6 +353,48 @@ class MainActivity : Activity() {
 
     private fun prefs() = getPreferences(MODE_PRIVATE)
 
+    // ---- the tracks and the phone's own lap timing ----
+
+    private fun loadTracks(done: () -> Unit) {
+        val folder = prefs().getString(TRACK_FOLDER, null) ?: return
+        PhoneLaps.load(TrackFolder(this, Uri.parse(folder)), done)
+    }
+
+    private fun showTracks() {
+        if (isFinishing) return
+        val t = PhoneLaps.tracks
+        val text = if (t == null) getString(R.string.tracks_none) else (t.tracks.map { k ->
+            String.format(Locale.US, "%s   %.0f m   %s", k.name, k.length,
+                t.refs[k.name]?.let { getString(R.string.track_ref, DriverView.lapTimeMs(it.lapMs / 1000.0)) } ?: getString(R.string.track_no_ref))
+        }.ifEmpty { listOf(getString(R.string.tracks_empty)) } + t.problems).joinToString("\n")
+        AlertDialog.Builder(this)
+            .setTitle(R.string.tracks)
+            .setMessage(text)
+            .setPositiveButton(R.string.close, null)
+            .setNeutralButton(R.string.tracks_choose) { _, _ ->
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_TRACKS)
+                } catch (_: android.content.ActivityNotFoundException) { tell(R.string.tracks_no_picker) }
+            }
+            .apply { if (t != null) setNegativeButton(R.string.tracks_reload) { _, _ -> loadTracks(::showTracks) } }
+            .show()
+    }
+
+    @Deprecated("The replacement needs a library")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(code, result, data)
+        val folder = data?.data
+        if (code != PICK_TRACKS || result != RESULT_OK || folder == null) return
+        contentResolver.takePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        prefs().edit().putString(TRACK_FOLDER, folder.toString()).apply()
+        loadTracks(::showTracks)
+    }
+
+    /** Also if the car is there but its GPS is not. The demo shows its own. */
+    private fun lapsShown() = session !is DemoSession && (stale || !PhoneLaps.carHasFix)
+
     private fun showIdle() {
         status.setText(R.string.idle)
         showDriver(null)
@@ -358,8 +404,10 @@ class MainActivity : Activity() {
         val blinkOn = SystemClock.elapsedRealtime() / 250 % 2 == 0L        // 2 Hz, as the HUD
         val values = s?.frame?.values ?: emptyMap()
         val d = Dash.of(s?.schema, values, stale, s?.track, s?.sectors, s?.g ?: emptyList(), s?.gLimits ?: emptyList(),
-            if (phoneShown()) phoneG.view() else null)
+            if (phoneShown()) phoneG.view() else null,
+            if (lapsShown()) PhoneLaps.view else null)
         d.track?.let { status.append("  \u00B7  $it") }
+        if (lapsShown()) status.append("  \u00B7  " + getString(if (PhoneLaps.tracks?.tracks.isNullOrEmpty()) R.string.phone_laps_no_tracks else if (PhoneLaps.live) R.string.phone_laps_live else R.string.phone_laps_on))
         if (phoneShown()) status.append("  \u00B7  " + getString(if (phoneG.hasGps) R.string.phone_g_on else R.string.phone_g_no_gps))
         recorder?.let {
             status.append("  \u00B7  " + getString(when {
@@ -371,8 +419,8 @@ class MainActivity : Activity() {
         val car = s?.car.takeIf { !stale }
         homeStatus.text = "${status.text}\n${carText(s, car)}"
         disconnect.isEnabled = session != null
-        newSession.isEnabled = car != null && asked == null
-        logging.isEnabled = newSession.isEnabled
+        newSession.isEnabled = asked == null && session !is DemoSession
+        logging.isEnabled = car != null && asked == null
         logging.setText(if (car != null && !car.logging) R.string.start_logging else R.string.stop_logging)
         dash.show(d, status.text.toString(), !stale, blinkOn)
         sensors.show(status.text.toString(), !stale)
@@ -388,11 +436,11 @@ class MainActivity : Activity() {
         else -> getString(R.string.car_not_logging)
     }
 
-    private fun confirm(title: Int, message: Int, what: Command) {
+    private fun confirm(title: Int, message: Int, action: () -> Unit) {
         AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
-            .setPositiveButton(title) { _, _ -> command(what) }
+            .setPositiveButton(title) { _, _ -> action() }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
@@ -446,7 +494,8 @@ class MainActivity : Activity() {
         counters.text = String.format(Locale.US, "%s\n%.1f Hz  age %s  crc %d  missed %d",
             schema, hz, age?.let { String.format(Locale.US, "%.1f s", it) } ?: "-", s.crcRejects, s.missed)
         val drops = Dropouts.log
-        message.text = (listOf(getString(R.string.dropouts, version, drops.size)) + drops.take(8)).joinToString("\n")
+        message.text = (listOf(getString(R.string.dropouts, version, drops.size)) + drops.take(8) +
+            (if (PhoneLaps.log.isEmpty()) emptyList() else listOf("", getString(R.string.phone_laps_log)) + PhoneLaps.log.take(16))).joinToString("\n")
         rows.notifyDataSetChanged()
     }
 
@@ -462,12 +511,11 @@ class MainActivity : Activity() {
         if (code == ASK_LOCATION) {
             if (results.isEmpty()) return               // interrupted, not answered
             if (PhoneRecorder.allowed(this)) {
-                if (usePhone.isChecked) startPhoneG()
+                startPhone()
                 if (driving()) startPhoneLog()
                 if (sensors.visibility == View.VISIBLE) sensors.start()
-            } else if (phoneLog.isChecked || usePhone.isChecked) {
+            } else {
                 phoneLog.isChecked = false
-                usePhone.isChecked = false
                 tell(R.string.phone_log_permission)
             }
             return
@@ -552,7 +600,8 @@ class MainActivity : Activity() {
         const val ANSWER_MS = 10_000L           // opening a log can hold the car up for seconds
         const val LAST_DEVICE = "lastDevice"
         const val PHONE_LOG = "phoneLog"
-        const val PHONE_G = "phoneG"
+        const val TRACK_FOLDER = "trackFolder"
         const val ASK_LOCATION = 2
+        const val PICK_TRACKS = 3
     }
 }

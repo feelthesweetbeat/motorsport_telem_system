@@ -10,6 +10,33 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## The phone runs a full inertial filter; laps show early from it and count from the fixes
+
+**2026-12-29 · Status: implemented on `dev/phoneSensors` (app 0.27); replayed, not yet driven**
+
+The project owner asked for a real-time Kalman filter on the phone: position and velocity
+in ENU from the IMU alone, sensor bias, scale and misalignment estimated, GPS only correcting.
+It is the PC's 24-state filter's model (`fusion_full.py`) made to run live (`estimator.md` 6.3).
+
+Laps are in two layers: shown at the line from the filter, then replaced within about a second
+by the curve through the fixes, which alone makes records and references. The curve is more exact
+(4 ms typically against 12) and needs no calibration, so a bad filter cannot spoil a reference.
+
+An earlier note here called the IMU unfit for this (14 ms, 687 at worst). That was wrong: the
+test data had GPS and IMU up to 3 s apart in the testbed logs, because the receiver's clock
+stepped by 3 s, and the parked check took a slow bend for standing still. The second also
+affected the phone's g-meter and is fixed there. The car's firmware was not changed.
+
+## The app uses the phone's sensors for whatever is not sent to it
+
+**2026-12-29 · Status: implemented on `dev/phoneSensors` (app 0.26) for the car and the phone; the ESP32's GPS is not built**
+
+The project owner's rule for this branch: use the phone's internal sensors unless the
+ESP32's Venus GPS or the car's data is being received. So there are no source switches; the
+app changes over by itself. This replaces the two switches of 0.24 and 0.25.
+
+Laps from the phone's 1 Hz GPS come from the entry above.
+
 ## The car keeps a reference lap for each track
 
 **2026-12-29 · Status: implemented, flashed, tested on the bench; not yet driven**
@@ -23,7 +50,11 @@ Details: `estimator.md`, "A reference lap for each venue".
 
 ## A car without the Due: phone computes, ESP32 connects
 
-**2026-12-29 · Status: planned on `dev/phoneSensors`, nothing built; the Due stays the working system**
+**2026-12-29 · Status: in work on `dev/phoneSensors`; the Due stays the working system**
+
+Built so far (app 0.26): track folder, reference laps and lap timing on the phone, fed from
+the Due's frames or the phone's GPS until the ESP32 sends the Venus's. Agreed format for that: `phone-link.md`.
+Not built: the two-way link, race control, telemetry to the pit, backfill, logging.
 
 The project owner plans to wire the Venus GPS and the XBee to the ESP32. The phone
 then does what the Due did: lap timing, sectors, delta, race control, telemetry
@@ -43,7 +74,7 @@ GPS error, not IMU noise, limit accuracy.
 
 ## The phone's own sensors may fill the g-meter and calibration
 
-**2026-12-29 · Status: implemented on `dev/phoneSensors` (app 0.24); replayed, not yet driven**
+**2026-12-29 · Status: superseded by "The app uses the phone's sensors for whatever is not sent to it" (the switch; the calibration stays)**
 
 The project owner is considering a car without the Due: the GPS read by the ESP32 and
 sent to the phone, with the phone's IMU and computing. First step: the car's

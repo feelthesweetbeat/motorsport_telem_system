@@ -44,6 +44,11 @@ not in the usual place).
 | `decoder/src/main/.../DriverView.kt` | what the HUD shows, as text lines |
 | `decoder/src/main/.../Dash.kt` | what the driving screen shows; `DashPainter.kt` in `app/` draws it |
 | `decoder/src/main/.../PhoneCal.kt` | the car's calibration for the phone's sensors; `PhoneGMeter.kt` in `app/` feeds it |
+| `decoder/src/main/.../LapEngine.kt` | the car's lap timing; `PhoneLaps.kt` in `app/` feeds it |
+| `decoder/src/main/.../Ins.kt` | position from the phone's IMU, corrected by its GPS (`estimator.md` 6.3) |
+| `decoder/src/main/.../PhoneTimer.kt` | laps shown early from `Ins`, then exactly from `FixCurve` |
+| `decoder/src/main/.../FixCurve.kt` | the path between the fixes of the phone's slow GPS |
+| `decoder/src/main/.../TrackFile.kt`, `RefLap.kt` | the car's track files and the reference laps; `TrackFolder.kt` in `app/` reads and saves them |
 | `decoder/src/main/.../PhoneLog.kt` | the phone log's lines; `PhoneRecorder.kt` in `app/` feeds it |
 | `decoder/src/main/.../PhoneSensors.kt` | what the phone sensor screen shows; `SensorView.kt` and `SensorPainter.kt` in `app/` |
 | `decoder/src/main/.../Demo.kt` | the synthetic car behind the Demo button |
@@ -71,22 +76,63 @@ Stop ask first; all report done only once the car confirms:
 
 | Button | Does |
 |---|---|
-| New session | a new log file; clears the session's best lap, best sectors and optimal. Also starts logging if it was stopped. Use it parked: the car stops recording for a few seconds |
+| New session | without the car: clears the phone's session. With it: a new log file; clears the session's best lap, best sectors and optimal. Also starts logging if it was stopped. Use it parked: the car stops recording for a few seconds |
 | Stop logging / Start logging | stop closes the log, so the power can be cut without damaging it, and everything else keeps running; start opens a new file and keeps the session's bests |
 
-**G-meter from phone** (a switch under the buttons, off at first) fills the CAL box and
-the g-meter from the phone's own GPS and IMU instead of the car's, with or without the
-car connected. Everything else on the dash, and the text on Details, still comes from
-the car. The status line says **PHONE G**, or **PHONE G, NO GPS**. The demo is not affected.
+**Tracks** picks the folder on the phone that holds the track files: copy `TRACKS` from
+the car's SD card, or the files `gui/export_trk.py` writes, into a folder on the phone and
+choose it once (Android does not allow `Download` itself, only a folder inside it). The button then lists every track with its length and reference lap,
+and any file it could not use, with the reason. None come with the app.
+
+Each track's reference lap is kept beside its file: `LAGSECCW.TRK`, `LAGSECCW_refLap.csv`.
+If there is none, the car's `LAGSECCW.REF` is used when it was copied along.
+
+**Where the data comes from.** There is nothing to switch: what the car sends is used, and
+the phone's own sensors fill in for what it does not.
+
+| On the dash | Car sending | Car there, but its GPS has no fix | No car, or nothing for 1 s |
+|---|---|---|---|
+| Track, laps, sectors, delta, reference | car | phone | phone |
+| CAL box and g-meter | car | car | phone |
+| Flag, pit call | car | car | blank |
+
+The status line says **PHONE LAPS** and **PHONE G** (or **PHONE G, NO GPS**) while they are the
+phone's. It needs the precise Location permission, asked for when the dash first opens.
+
+*Laps on the phone* follow the car's rules (`lap-counting.md`) and need **Tracks**.
+
+- They are always timed, from the car's position while it sends one, else from the phone's GPS,
+  so nothing is lost when the car goes quiet. The lap number counts from when the app was
+  started and can differ from the car's.
+- The first clean lap at a track without a reference becomes it, then any faster one. Sending
+  one from the pit goes to the car only, so far.
+- A phone's GPS gives one fix a second. In between, the phone's accelerometer and gyro carry the
+  position on (`Ins.kt`), so the lap and the delta show as the car crosses the line. This
+  needs 5 s parked, then a few seconds of speeding up and turning; the status line then says
+  **PHONE LAPS, LIVE**.
+- Within about a second the lap is replaced by the exact one (`FixCurve.kt`), drawn through the
+  fixes on both sides of the line. Only that one counts, for the records and the reference
+  too. Without the calibration, laps show by this alone.
+- **Details** lists the phone's laps and the car's to the thousandth; the phone log has them too.
+- Checked on 2026-12-29 on the PC. With the same fixes as the car's own code, 39 logs: all 271
+  laps and their sectors agreed to the millisecond. With 10 fixes a second, as the car sends:
+  3 ms off typically, 31 ms at most (55 laps). With one fix a second, from five drives,
+  against 20 a second: the exact laps were 4 ms off typically and 101 ms at most (84 laps). As
+  first shown, laps at Chuckwalla were 6 ms off typically and 265 at most; at the testbed, where
+  the line is crossed at 1 to 17 mph, 105 and 360. Those drives used the car's sensors. The
+  phone's own have not timed a lap yet, but on its one log the position a second after a fix was
+  0.2 m off along the way typically, 0.8 m for 95 %.
+
+*The g-meter on the phone* needs its own calibration:
 
 - Mount the phone first, any way round. Then, as with the car: parked for 5 s
   (HOLD STILL), then about 50 s of speeding up, braking and turning above 10 mph
   ("accel n% to go"). Steady straight driving does not count.
 - It starts when the app opens and is kept if the app is left and reopened. Closing
-  the app, or switching this off and on, starts it over. So does finding, parked for
-  5 s, that the phone has been tilted by over 10 degrees; that also clears the grip
-  curve. Turning the phone while keeping it equally upright is not noticed: switch off and on.
-- Its grip curve is separate from the car's. Laps and New session come from the car.
+  the app starts it over. So does finding, parked for 5 s, that the phone has been tilted
+  by over 10 degrees; that also clears the grip curve. Turning the phone while keeping it
+  equally upright is not noticed: press **Recalibrate**.
+- Its grip curve is separate from the car's.
 - The method is the car's, adapted to one GPS fix a second (`PhoneCal.kt`). Checked on
   2026-12-29 by replaying four logged drives with the car's GPS cut to 1 Hz: forward ended within
   1.6 degrees of the 20 Hz answer with up to 0.3 s of delay in the GPS speed, and

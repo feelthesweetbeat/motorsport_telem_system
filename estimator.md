@@ -765,6 +765,35 @@ alone — the obvious thing to write — reads cornering as tilt and injects abo
 
 ---
 
+### 6.3 Phone, `android/decoder/.../Ins.kt` — 23 error-states
+
+The model of 6.2 running live on 100 Hz sensors and a 1 Hz GPS. Frames and signs are the same:
+ENU, body = the phone's axes, gravity +1 g on up at rest.
+
+```
+[ dp(3), dv(3), dtheta(3), b_a(3), b_g(3), s_a(3), s_g(3), mount(2) ]
+```
+
+What differs from 6.2, and why:
+
+- **dtheta is about east, north and up**, not the body's axes.
+- **mount** is the car's forward axis in the phone's axes (yaw, pitch). It is seen because the
+  car does not move sideways or up. There is no lever arm (7.1).
+- **A fix is applied at the time it was taken**, and the IMU since then is run again. So there is
+  no lag term.
+- **North** is found by matching the velocity changes of the IMU and the GPS, together with any
+  tilt left from the parked calibration.
+- **Scales are released, but from 0.3 % (accelerometer) and 0.5 % (gyro)**. From 1 % the gyro's ran
+  to 19 %, as in section 7.
+- Fixes are refused by distance (25 m), never down-weighted by the filter's own uncertainty (7.2).
+  After three it starts again from the fix and keeps its attitude and sensor errors.
+- Position noise is 0.15 m although the phone claims 5: a fix is off by nearly the same as the
+  one before it. Trusting them less made both the phone's log and the lap times worse.
+
+Results are in `android/README.md`.
+
+---
+
 ## 7. What is and is not identifiable
 
 A bias and a scale factor on the same axis separate **only if the quantity the

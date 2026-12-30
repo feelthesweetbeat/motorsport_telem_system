@@ -24,6 +24,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import telemetry.Frame
+import telemetry.LapDone
 import telemetry.PhoneLog
 import telemetry.Schema
 import java.io.BufferedWriter
@@ -148,6 +149,12 @@ class PhoneRecorder(context: Context, version: String, private val done: (String
     fun car(f: Frame, s: Schema?) {
         val ns = SystemClock.elapsedRealtimeNanos()
         if (s != null) handler.post { write { car(ns, f, s) } }
+    }
+
+    /** A lap timed by the phone, from any thread. */
+    fun lap(l: LapDone) {
+        val ns = SystemClock.elapsedRealtimeNanos()
+        handler.post { write { lap(ns, l) } }
     }
 
     private fun write(line: PhoneLog.() -> Unit) {

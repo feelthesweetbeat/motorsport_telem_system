@@ -60,18 +60,22 @@ class Dash(
     companion object {
         const val DELTA_SPAN_S = 4.0
 
-        /** [track] is [TelemetryStream.track]; it is used only while it matches the frame's `trackId`. */
+        /**
+         * [track] is [TelemetryStream.track]; it is used only while it matches the frame's `trackId`.
+         * [laps], if given, replaces everything about laps that comes from the car.
+         */
         fun of(schema: Schema?, values: Map<String, Double>, stale: Boolean, track: Pair<Int, String>? = null,
                sectors: Sectors? = null, g: List<GPoint> = emptyList(),
-               gLimits: List<GLimit> = emptyList(), phone: PhoneMotion? = null): Dash {
+               gLimits: List<GLimit> = emptyList(), phone: PhoneMotion? = null,
+               laps: LapView? = null): Dash {
             fun get(name: String): Double? =
                 if (stale || schema == null || schema.channels.none { it.name == name && schema.onRadio(it) }) null
                 else values[name]
             val pit = get("pitRequested")?.let { it != 0.0 }
             val limit = if (pit == true) get("pitSpeed") ?: 0.0 else 0.0
-            val on = sectors.takeIf { !stale }
+            val on = if (laps != null) laps.sectors else sectors.takeIf { !stale }
             // Track 255 is none, and then lapElapsed only counts from power-on.
-            val elapsed = get("lapElapsed")?.takeIf { (get("trackId") ?: 255.0) != 255.0 }
+            val elapsed = if (laps != null) laps.elapsed else get("lapElapsed")?.takeIf { (get("trackId") ?: 255.0) != 255.0 }
             val calHold = if (phone != null) phone.calHold else get("calHold")?.toInt()
             val accelWait = if (phone != null) phone.accelWait else get("accelWait")?.toInt()
             return Dash(
@@ -81,10 +85,10 @@ class Dash(
                 pitCalled = pit,
                 pitLimit = limit.toInt(),
                 tooFast = limit > 0 && DriverView.shownMph(values) > limit,
-                lap = get("lapCount")?.toInt(),
-                lastLap = get("lastLap")?.takeIf { it > 0 }?.let { DriverView.lapTime(it) },
-                delta = get("deltaBest")?.takeIf { (get("deltaValid") ?: 0.0) != 0.0 },
-                track = track?.takeIf { it.first == get("trackId")?.toInt() }?.second?.ifEmpty { null },
+                lap = if (laps != null) laps.lap else get("lapCount")?.toInt(),
+                lastLap = (if (laps != null) laps.lastLap else get("lastLap"))?.takeIf { it > 0 }?.let { DriverView.lapTime(it) },
+                delta = if (laps != null) laps.delta else get("deltaBest")?.takeIf { (get("deltaValid") ?: 0.0) != 0.0 },
+                track = if (laps != null) laps.track else track?.takeIf { it.first == get("trackId")?.toInt() }?.second?.ifEmpty { null },
                 lapNow = elapsed?.let { DriverView.lapTime(it) },
                 sectors = List(3) { sector(on, it, elapsed) },
                 refLap = on?.refLap?.let { DriverView.lapTime(it) },

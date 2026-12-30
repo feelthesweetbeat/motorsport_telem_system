@@ -80,4 +80,10 @@ object DriverView {
         val tenths = (Math.round(s * 1000) + 50) / 100
         return String.format(Locale.US, "%d:%02d.%d", tenths / 600, tenths / 10 % 60, tenths % 10)
     }
+
+    /** m:ss.ttt, to compare two clocks. */
+    fun lapTimeMs(s: Double): String {
+        val ms = Math.round(s * 1000)
+        return String.format(Locale.US, "%d:%02d.%03d", ms / 60000, ms / 1000 % 60, ms % 1000)
+    }
 }

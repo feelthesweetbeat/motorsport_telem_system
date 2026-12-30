@@ -12,9 +12,11 @@ the day's main result, not complete logs.
 
 ## 2026-12-29
 
-App 0.24: rearranged driving screen; the CAL box becomes a g-meter with a grip curve; new flags blink. On `dev/phoneSensors`: switches to log the phone's GPS and IMU and run the g-meter from them. First phone log (Pixel 8 Pro, 12 min drive): GPS 1 Hz, gyro noise about half the MPU's. Replays at 1 Hz with IMU fill-in time laps within 9 ms of 20 Hz (95 %).
+App 0.24: new driving screen with a g-meter and grip curve; flags blink. On `dev/phoneSensors`: phone GPS and IMU log, and a g-meter from them. First phone log: GPS 1 Hz.
 
-Firmware: a reference lap per track, `/TRACKS/<NAME>.REF`. Tested on the PC (79 checks) and on the car with uploads for two tracks and a restart; not yet driven.
+App 0.27: tracks, reference laps and lap timing on the phone, which uses its own sensors when the car is not sending. A 23-state inertial filter shows laps at the line; the GPS fixes confirm them. All 271 laps in 39 logs match the car's code. Not yet tried on a phone.
+
+Firmware: a reference lap per track, `/TRACKS/<NAME>.REF`; tested on the PC and the car, not yet driven.
 
 ## 2026-12-28
 
