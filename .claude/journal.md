@@ -12,7 +12,7 @@ the day's main result, not complete logs.
 
 ## 2026-12-29
 
-App 0.21, driving screen rearranged. Once calibrated, the CAL box becomes a g-meter: a dot, a 5 s red tail, and a white curve of the most g in each of 72 directions (curb hits ignored), purple where this lap raised it. New flags blink for 3 s. Tested on the PC, not yet on a phone.
+App 0.24: rearranged driving screen; the CAL box becomes a g-meter with a grip curve; new flags blink. On `dev/phoneSensors`: switches to log the phone's GPS and IMU and run the g-meter from them. First phone log (Pixel 8 Pro, 12 min drive): GPS 1 Hz, gyro noise about half the MPU's. Replays at 1 Hz with IMU fill-in time laps within 9 ms of 20 Hz (95 %).
 
 Firmware: a reference lap per track, `/TRACKS/<NAME>.REF`. Tested on the PC (79 checks) and on the car with uploads for two tracks and a restart; not yet driven.
 

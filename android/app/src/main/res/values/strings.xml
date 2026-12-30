@@ -39,14 +39,17 @@
     <string name="car_old">This car\'s firmware is too old for New session and Stop logging</string>
     <string name="car_silent">The car did not confirm. Check the status and try again.</string>
     <string name="phone_log">Log phone GPS + IMU</string>
-    <string name="phone_log_hint">Starts with the dash, ends with Back</string>
+    <string name="phone_g">G-meter from phone</string>
+    <string name="phone_g_on">PHONE G</string>
+    <string name="phone_g_no_gps">PHONE G, NO GPS</string>
+    <string name="phone_log_hint">The log starts with the dash and ends with Back</string>
     <string name="phone_log_on">REC</string>
     <string name="phone_log_no_gps">REC, NO GPS</string>
     <string name="phone_log_failed">The phone log FAILED. Check the phone\'s free storage.</string>
     <string name="phone_log_failed_short">REC FAILED</string>
     <string name="phone_log_saved">Saved %1$s: %2$.1f MB, %3$d GPS fixes, %4$.1f Hz</string>
-    <string name="phone_log_permission">The phone log needs this app\'s Location permission, set to precise.</string>
-    <string name="phone_log_gps_off">Location is off on this phone, so the log will have no GPS.</string>
+    <string name="phone_log_permission">The phone\'s GPS needs this app\'s Location permission, set to precise.</string>
+    <string name="phone_log_gps_off">Location is off on this phone, so there is no phone GPS.</string>
     <string name="cancel">Cancel</string>
     <string name="close">Close</string>
 </resources>

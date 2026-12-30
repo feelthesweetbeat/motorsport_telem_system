@@ -7,6 +7,9 @@ package telemetry
 import java.util.Locale
 import kotlin.math.abs
 
+/** The calibration and g-meter from the phone's own sensors, to show in place of the car's; null = not known. */
+class PhoneMotion(val calHold: Int?, val accelWait: Int?, val g: List<GPoint>, val gLimits: List<GLimit>)
+
 /**
  * What the driving screen shows, with no drawing in it. A null means "not
  * known": no fresh data, or this car does not send it. It must be drawn as
@@ -60,7 +63,7 @@ class Dash(
         /** [track] is [TelemetryStream.track]; it is used only while it matches the frame's `trackId`. */
         fun of(schema: Schema?, values: Map<String, Double>, stale: Boolean, track: Pair<Int, String>? = null,
                sectors: Sectors? = null, g: List<GPoint> = emptyList(),
-               gLimits: List<GLimit> = emptyList()): Dash {
+               gLimits: List<GLimit> = emptyList(), phone: PhoneMotion? = null): Dash {
             fun get(name: String): Double? =
                 if (stale || schema == null || schema.channels.none { it.name == name && schema.onRadio(it) }) null
                 else values[name]
@@ -69,9 +72,11 @@ class Dash(
             val on = sectors.takeIf { !stale }
             // Track 255 is none, and then lapElapsed only counts from power-on.
             val elapsed = get("lapElapsed")?.takeIf { (get("trackId") ?: 255.0) != 255.0 }
+            val calHold = if (phone != null) phone.calHold else get("calHold")?.toInt()
+            val accelWait = if (phone != null) phone.accelWait else get("accelWait")?.toInt()
             return Dash(
-                calLeft = get("calHold")?.toInt(),
-                accelWait = get("accelWait")?.toInt(),
+                calLeft = calHold,
+                accelWait = accelWait,
                 flag = get("raceFlag")?.toInt()?.toChar()?.takeIf { it in "GYR" },
                 pitCalled = pit,
                 pitLimit = limit.toInt(),
@@ -85,8 +90,8 @@ class Dash(
                 refLap = on?.refLap?.let { DriverView.lapTime(it) },
                 bestLap = on?.best?.let { DriverView.lapTime(it) },
                 optimal = on?.optimal?.let { DriverView.lapTime(it) },
-                g = if (get("calHold") == 0.0 && get("accelWait") == 0.0) g else emptyList(),
-                gLimits = gLimits,
+                g = if (calHold == 0 && accelWait == 0) phone?.g ?: g else emptyList(),
+                gLimits = phone?.gLimits ?: gLimits,
             )
         }
 

@@ -107,15 +107,20 @@ class GMeter(val limits: GLimits = GLimits()) {
     /** [now] is this device's clock in ms, [carSessions] the car's session count if it is known. */
     fun add(f: Frame, now: Long = f.uptimeMs, carSessions: Int? = null) {
         if (f.replay) return
-        limits.check(f.uptimeMs, now, carSessions)
-        val long = f.values["fusedAccLong"]           // forward +
-        val lat = f.values["fusedAccLat"]             // left +
-        if (long == null || lat == null || f.values["calHold"] != 0.0 || f.values["accelWait"] != 0.0) {
+        val inUse = f.values["calHold"] == 0.0 && f.values["accelWait"] == 0.0
+        add(f.uptimeMs, now, carSessions, f.values["fusedAccLong"]?.takeIf { inUse }?.div(G),
+            f.values["fusedAccLat"]?.takeIf { inUse }?.div(G), f.values["lapCount"])
+    }
+
+    /** [long] is forward and [lat] left, in g; null while not calibrated. [ms] is the clock of whatever measured them. */
+    fun add(ms: Long, at: Long, carSessions: Int?, long: Double?, lat: Double?, lapCount: Double?) {
+        limits.check(ms, at, carSessions)
+        if (long == null || lat == null) {
             past.clear(); grip = null; trail = emptyList()
             return
         }
-        limits.lap(f.values["lapCount"])
-        val now = At(f.uptimeMs, lat / G, -long / G)
+        limits.lap(lapCount)
+        val now = At(ms, lat, -long)
         val dt = past.lastOrNull()?.let { now.ms - it.ms } ?: 0L
         if (dt < 0 || dt > GAP_MS) { past.clear(); grip = null }       // the car restarted, or a dropout
         past.addLast(smooth(past.lastOrNull(), now))
@@ -127,8 +132,8 @@ class GMeter(val limits: GLimits = GLimits()) {
             limits.add(from?.right ?: to.right, from?.up ?: to.up, to.right, to.up)
             grip = to
         }
-        while (f.uptimeMs - past.first().ms > TAIL_S * 1000) past.removeFirst()
-        trail = past.map { GPoint(it.right, it.up, (f.uptimeMs - it.ms) / 1000.0) }
+        while (ms - past.first().ms > TAIL_S * 1000) past.removeFirst()
+        trail = past.map { GPoint(it.right, it.up, (ms - it.ms) / 1000.0) }
     }
 
     private fun smooth(from: At?, to: At): At {

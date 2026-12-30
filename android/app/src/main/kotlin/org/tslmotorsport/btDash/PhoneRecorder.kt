@@ -15,10 +15,8 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.location.GnssStatus
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
-import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
@@ -69,8 +67,7 @@ class PhoneRecorder(context: Context, version: String, private val done: (String
         override fun onAccuracyChanged(s: Sensor, accuracy: Int) {}
     }
 
-    /** Every method is here because Android 10 and older has no defaults for them. */
-    private val fixListener = object : LocationListener {
+    private val fixListener = object : FixListener() {
         override fun onLocationChanged(l: Location) {
             val ns = l.elapsedRealtimeNanos
             fixAt = SystemClock.elapsedRealtime()
@@ -86,9 +83,6 @@ class PhoneRecorder(context: Context, version: String, private val done: (String
                     l.bearingAccuracyDegrees.toDouble().takeIf { l.hasBearingAccuracy() })
             }
         }
-        override fun onProviderEnabled(p: String) {}
-        override fun onProviderDisabled(p: String) {}
-        @Deprecated("Android 9 and older") override fun onStatusChanged(p: String?, status: Int, extras: Bundle?) {}
     }
 
     private val satellites = object : GnssStatus.Callback() {

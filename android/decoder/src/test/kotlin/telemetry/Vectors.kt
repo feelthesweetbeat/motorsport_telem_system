@@ -47,6 +47,70 @@ private fun schemaText(skip: Int = -1) = buildString {
 
 private val EXAMPLE = hex("A5 5A 15 30 E8 03 00 00 A8 61 00 00 20 00 00 00 00 02 00 00 AB 11 A7 11 15 EB")
 
+/** A drive with the phone mounted any old way, parked on a slope, with one GPS fix a second. */
+private class PhoneDrive(val cal: PhoneCal = PhoneCal()) {
+    // Forward, left and up in the phone's axes.
+    var up = unit(0.3, 0.9, 0.35)
+    var fwd = unit(1.0, 0.0, -0.3 / 0.35)           // square to it
+    val left get() = cross(up, fwd)
+    var ms = 1000L
+    var v = 0.0
+    fun unit(x: Double, y: Double, z: Double) = kotlin.math.sqrt(x * x + y * y + z * z).let { doubleArrayOf(x / it, y / it, z / it) }
+    fun cross(a: DoubleArray, b: DoubleArray) =
+        doubleArrayOf(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+    /** Calls [at] every 0.1 s. [slope] is gravity's part along forward, from a slope. */
+    fun go(seconds: Double, long: (Double) -> Double, yaw: (Double) -> Double, slope: Double = 0.0, at: () -> Unit = {}) {
+        for (i in 0 until (seconds * 100).toInt()) {
+            val t = i / 100.0
+            val a = long(t); val w = yaw(t)
+            v = maxOf(0.0, v + a * 0.01)
+            ms += 10
+            val l = left
+            val f = DoubleArray(3) { a * fwd[it] + v * w * l[it] + 9.8 * (up[it] + slope * fwd[it]) }
+            cal.accel(ms * 1_000_000, f[0], f[1], f[2])
+            cal.gyro(ms * 1_000_000, 0.02 + w * up[0], -0.01 + w * up[1], 0.03 + w * up[2])
+            if (ms % 1000 == 0L) cal.fix(ms * 1_000_000 - 200_000_000, v - a * 0.2)
+            if (i % 10 == 9) at()
+        }
+    }
+    fun park(s: Double = 6.0, slope: Double = 0.0) = go(s, { 0.0 }, { 0.0 }, slope)
+    fun drive(s: Double, at: () -> Unit = {}) =
+        go(s, { 3.0 * kotlin.math.sin(it / 3 + 0.5) + (if (it < 5) 3.0 else 0.0) }, { 0.3 * kotlin.math.sin(it / 5) }, at = at)
+    fun brake() { while (v > 0) go(0.1, { -5.0 }, { 0.0 }) }
+    fun off(a: DoubleArray, b: DoubleArray) = Math.toDegrees(kotlin.math.acos((0..2).sumOf { a[it] * b[it] }.coerceIn(-1.0, 1.0)))
+}
+
+private fun phoneCal() {
+    PhoneDrive().run {
+        check("phone cal: to do at first", cal.calHold to cal.accelWait, 8 to 100)
+        park(2.6)
+        check("phone cal: counts down", cal.calHold, 4)
+        park(3.0, slope = 0.07)
+        check("phone cal: parked for 5 s is enough", cal.calHold to cal.accelWait, 0 to 100)
+        drive(30.0)
+        check("phone cal: part way", cal.ready to (cal.accelWait in 30..70), false to true)
+        drive(150.0)
+        val a = cal.axes
+        check("phone cal: forward, left, up within 2 deg", a != null && off(a[0], fwd) < 2 && off(a[1], left) < 2 && off(a[2], up) < 2, true)
+        cal.take(); v = 20.0; go(0.1, { 4.9 }, { 0.0 })
+        check("phone cal: speeding up is forward", cal.take()!!.let { it.first in 0.45..0.55 && it.second in -0.05..0.05 }, true)
+        v = 20.0; go(0.1, { 0.0 }, { 0.245 })
+        check("phone cal: a left turn is left", cal.take()!!.let { it.first in -0.05..0.05 && it.second in 0.45..0.55 }, true)
+        brake(); park()
+        check("phone cal: kept at a stop", cal.ready to cal.restarts, true to 0)
+        up = unit(-0.8, 0.5, 0.3); fwd = unit(0.5, 0.8, 0.0)
+        park(7.0)
+        check("phone cal: a remounted phone starts over", listOf(cal.ready, cal.restarts, cal.calHold), listOf(false, 1, 0))
+        drive(180.0)
+        check("phone cal: and finds forward again", cal.axes?.let { off(it[0], fwd) < 2 && off(it[2], up) < 2 }, true)
+    }
+    PhoneDrive().run {
+        v = 30.0; go(40.0, { 0.0 }, { 0.0 })
+        check("phone cal: driving steadily is not parked", listOf(cal.calHold, cal.accelWait, cal.ready), listOf(0, 100, false))
+    }
+}
+
 fun main() {
     check("crc check value", crc16("123456789".toByteArray()), 0x29B1)
 
@@ -312,6 +376,33 @@ fun main() {
             "G,6,1000,36.58645680,-121.75664660,200.000,,40.250\nS,7,30,12,5\n" +
             "H,8,uptimeMs,a,b\nC,8,900,1.0,\nC,9,1000,1.0,-2.5\n")
     }
+
+    AxisTrace(listOf(1.0, 2.0, 4.0)).run {
+        check("sensor plot: empty", scale to last, 1.0 to null)
+        for (i in 0..600) add(i * 20_000_000L, if (i == 50) -3.0 else 0.5, 0.0, 1.5)
+        check("sensor plot: keeps 10 s and fits what is left", listOf(points.size, scale), listOf(501, 2.0))
+        add(601 * 20_000_000L, 0.0, -9.0, 0.0)
+        check("sensor plot: never past the last scale", scale, 4.0)
+        add(601 * 20_000_000L + 5_000_000L, 0.0, 0.0, 0.0)
+        check("sensor plot: samples closer than the screen shows are left out", last?.v?.get(1), -9.0)
+    }
+    PhoneGps().run {
+        fun row(now: Long) = rows(now).map { it.second }
+        check("phone gps: nothing yet", row(0), listOf("NO FIX", "-", "-", "-", "-", "-", "-"))
+        satellites(12, 30); nmea("\$GNGGA,170834,3635.18,N,12145.39,W,2,12,0.9,200.0,M,,M,,*47"); nmea("\$GPRMC,1,A,3,4,5,6,7")
+        for (i in 0..5) fix(i * 1000L, 36.5864568, -121.7566466, 20.0, 3.14)
+        check("phone gps: a fix", row(7000), listOf("DGPS", "12 of 30", "36.586457", "-121.756647", "44.7 mph", "3.1 m", "1.0 Hz"))
+        check("phone gps: old after 3 s", row(8001).take(3), listOf("NO FIX", "12 of 30", "-"))
+        trouble = PhoneGps.Trouble.OFF
+        check("phone gps: location off", row(5000).take(2), listOf("LOCATION OFF", "-"))
+    }
+
+    phoneCal()
+    val fromPhone = Dash.of(null, emptyMap(), true, phone = PhoneMotion(0, 0, listOf(GPoint(0.5, 0.0, 0.0)), GLimits().all))
+    check("phone g-meter: shown without the car", listOf(fromPhone.g.size, fromPhone.calLeft, fromPhone.lap), listOf(1, 0, null))
+    val waiting = Dash.of(sch, base, false, g = pts, phone = PhoneMotion(0, 40, pts, GLimits().all))
+    check("phone g-meter: its calibration, not the car's", listOf(waiting.accelWait, waiting.g.size), listOf(40, 0))
+    check("phone g-meter: quiet sensors", Dash.of(sch, base, false, g = pts, phone = PhoneMotion(null, null, pts, GLimits().all)).run { calLeft to g.size }, null to 0)
 
     println(if (failed == 0) "vectors: all passed" else "vectors: $failed FAILED")
     if (failed > 0) exitProcess(1)

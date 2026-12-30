@@ -43,7 +43,9 @@ not in the usual place).
 | `decoder/src/test/.../Vectors.kt` | fixed vectors, including the worked example in the framing doc |
 | `decoder/src/main/.../DriverView.kt` | what the HUD shows, as text lines |
 | `decoder/src/main/.../Dash.kt` | what the driving screen shows; `DashPainter.kt` in `app/` draws it |
+| `decoder/src/main/.../PhoneCal.kt` | the car's calibration for the phone's sensors; `PhoneGMeter.kt` in `app/` feeds it |
 | `decoder/src/main/.../PhoneLog.kt` | the phone log's lines; `PhoneRecorder.kt` in `app/` feeds it |
+| `decoder/src/main/.../PhoneSensors.kt` | what the phone sensor screen shows; `SensorView.kt` and `SensorPainter.kt` in `app/` |
 | `decoder/src/main/.../Demo.kt` | the synthetic car behind the Demo button |
 | `app/` | the app: one activity, no libraries |
 | `crosscheck.py`, `Crosscheck.kt` | a random stream decoded by Python and Kotlin, every value compared bit for bit |
@@ -72,6 +74,24 @@ Stop ask first; all report done only once the car confirms:
 | New session | a new log file; clears the session's best lap, best sectors and optimal. Also starts logging if it was stopped. Use it parked: the car stops recording for a few seconds |
 | Stop logging / Start logging | stop closes the log, so the power can be cut without damaging it, and everything else keeps running; start opens a new file and keeps the session's bests |
 
+**G-meter from phone** (a switch under the buttons, off at first) fills the CAL box and
+the g-meter from the phone's own GPS and IMU instead of the car's, with or without the
+car connected. Everything else on the dash, and the text on Details, still comes from
+the car. The status line says **PHONE G**, or **PHONE G, NO GPS**. The demo is not affected.
+
+- Mount the phone first, any way round. Then, as with the car: parked for 5 s
+  (HOLD STILL), then about 50 s of speeding up, braking and turning above 10 mph
+  ("accel n% to go"). Steady straight driving does not count.
+- It starts when the app opens and is kept if the app is left and reopened. Closing
+  the app, or switching this off and on, starts it over. So does finding, parked for
+  5 s, that the phone has been tilted by over 10 degrees; that also clears the grip
+  curve. Turning the phone while keeping it equally upright is not noticed: switch off and on.
+- Its grip curve is separate from the car's. Laps and New session come from the car.
+- The method is the car's, adapted to one GPS fix a second (`PhoneCal.kt`). Checked on
+  2026-12-29 by replaying four logged drives with the car's GPS cut to 1 Hz: forward ended within
+  1.6 degrees of the 20 Hz answer with up to 0.3 s of delay in the GPS speed, and
+  within 6 with 0.8 s; the first answer was up to 4.3 off. Not yet tried in a car.
+
 **Log phone GPS + IMU** (a switch under the buttons, off at first) records the
 phone's own sensors, to find out how well a phone could time laps by itself. The
 dash does not use them. Recording starts when the dash opens (not the demo's) and
@@ -98,6 +118,19 @@ without a fix in the last 3 s. It needs the precise Location permission, not the
 | PIT | the call and the limit; flashes red and says TOO FAST over the limit |
 | PIT, no call | each sector's reference and live time: white while running, then purple if faster than the reference, green if the session's best, else white. The previous lap's times stay, dimmed, until driven again. Below: best lap this session (since the car was switched on or New session), reference lap, and optimal (the fastest sectors added up). Needs firmware from 2026-12-24 |
 | Bar | `deltaBest`, zero in the middle, 4 s to each side: slower fills left in red, faster fills right in green. The number keeps the true value beyond 4 s |
+
+**Swipe left** on the dash for the phone's own sensors; swipe right, or **Back**, to
+return. Start the swipe away from the edge, where Android's own back gesture is. It
+does not interrupt the phone log. The flag, pit call and lap times are not shown there.
+
+| Part | Shows |
+|---|---|
+| PHONE GPS | fix (GPS, DGPS and so on, from the phone's NMEA; YES if it gives none), satellites used of seen, position, speed, claimed accuracy, fixes per second. Dashes without a fix in the last 3 s |
+| PHONE ACCEL | the last 10 s in g, gravity included, so one axis or another shows 1 g at rest |
+| PHONE GYRO | the last 10 s in deg/s, after Android's bias correction (the log holds it before) |
+
+The axes are the phone's, whichever way it is mounted: held upright, X is right, Y up and
+Z out of the screen. Each plot picks the smallest scale that fits.
 
 **Details** has everything the HUD shows as text, the counters and every channel.
 Under the counters it lists each time the screen went blank, how long for, and

@@ -43,9 +43,11 @@ import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.log10
 
-/** A start screen, the driving screen, and a details screen: the same as text, counters and every channel. */
+/** A start screen, the driving screen (swipe left for the phone's own sensors), and a details screen: the same as text, counters and every channel. */
 class MainActivity : Activity() {
+    private lateinit var root: SwipeLayout
     private lateinit var dash: DashView
+    private lateinit var sensors: SensorView
     private lateinit var details: LinearLayout
     private lateinit var home: LinearLayout
     private lateinit var homeStatus: TextView
@@ -54,6 +56,10 @@ class MainActivity : Activity() {
     private lateinit var logging: Button
     private lateinit var phoneLog: Switch
     private lateinit var phoneLogText: TextView
+    private lateinit var usePhone: Switch
+    private val phoneG by lazy {
+        PhoneGMeter(this) { session?.latest.let { it?.frame?.values?.get("lapCount") to it?.car?.sessions } }
+    }
     @Volatile private var recorder: PhoneRecorder? = null
     private var asked: Asked? = null
     private lateinit var back: Button
@@ -88,7 +94,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val strip = dp(48)
-        dash = DashView(this, strip.toFloat()) { session?.clearLimits() }
+        dash = DashView(this, strip.toFloat()) { if (phoneShown()) phoneG.clearLimits() else session?.clearLimits() }
+        sensors = SensorView(this, strip.toFloat())
         status = TextView(this).apply { textSize = 18f }
         driver = TextView(this).apply { textSize = 15f; typeface = Typeface.MONOSPACE; setPadding(0, dp(6), 0, dp(6)) }
         counters = TextView(this).apply { textSize = 13f; typeface = Typeface.MONOSPACE; setLines(2) }
@@ -96,7 +103,7 @@ class MainActivity : Activity() {
         list = ListView(this).apply { adapter = rows; selector = getDrawable(android.R.color.transparent)!! }
         fun button(text: Int, size: Float, action: () -> Unit) =
             Button(this).apply { setText(text); textSize = size; setOnClickListener { action() } }
-        back = button(R.string.back, 14f) { goHome() }
+        back = button(R.string.back, 14f) { goBack() }
 
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -122,7 +129,16 @@ class MainActivity : Activity() {
                 if (on) mayLocate()
             }
         }
-        phoneLogText = TextView(this).apply { setText(R.string.phone_log_hint); textSize = 13f; alpha = 0.7f; setPadding(dp(16), 0, 0, 0) }
+        usePhone = Switch(this).apply {
+            setText(R.string.phone_g); textSize = 16f
+            isChecked = prefs().getBoolean(PHONE_G, false)
+            setOnCheckedChangeListener { _, on ->
+                prefs().edit().putBoolean(PHONE_G, on).apply()
+                phoneG.forget()
+                if (on) startPhoneG() else phoneG.stop()
+            }
+        }
+        phoneLogText = TextView(this).apply { setText(R.string.phone_log_hint); textSize = 12f; alpha = 0.7f; maxLines = 2 }
         home = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -136,9 +152,11 @@ class MainActivity : Activity() {
                 button(R.string.dash, 24f) { resumeLastDevice(); open(dash); startPhoneLog() }))
             addView(row(dp(52), newSession, logging, button(R.string.details, 14f) { resumeLastDevice(); open(details) }, disconnect))
             addView(LinearLayout(context).apply {
-                gravity = Gravity.CENTER
-                addView(phoneLog, LinearLayout.LayoutParams(wrap, dp(44)))
-                addView(phoneLogText)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), 0, dp(8), 0)
+                for (s in listOf(usePhone, phoneLog))
+                    addView(s, LinearLayout.LayoutParams(wrap, dp(44)).apply { rightMargin = dp(24) })
+                addView(phoneLogText, LinearLayout.LayoutParams(0, wrap, 1f))
             })
         }
         val left = LinearLayout(this).apply {
@@ -149,9 +167,13 @@ class MainActivity : Activity() {
             addView(ScrollView(context).apply { addView(left) }, LinearLayout.LayoutParams(0, match, 1f))
             addView(list, LinearLayout.LayoutParams(0, match, 1f))
         }
-        val root = FrameLayout(this).apply {
+        root = SwipeLayout(this) { left ->
+            if (left && dash.visibility == View.VISIBLE) open(sensors)
+            else if (!left && sensors.visibility == View.VISIBLE) open(dash)
+        }.apply {
             setBackgroundColor(Color.BLACK)
             addView(dash)
+            addView(sensors)
             addView(details)
             addView(home)
             addView(back, FrameLayout.LayoutParams(wrap, strip, Gravity.TOP or Gravity.END))
@@ -162,6 +184,7 @@ class MainActivity : Activity() {
             val l = if (Build.VERSION.SDK_INT >= 28) cut?.safeInsetLeft ?: 0 else 0
             val r = if (Build.VERSION.SDK_INT >= 28) cut?.safeInsetRight ?: 0 else 0
             dash.keepClear(l, r)
+            sensors.keepClear(l, r)
             details.setPadding(l + dp(12), strip, r + dp(12), dp(8))
             home.setPadding(l + dp(24), dp(8), r + dp(24), dp(8))
             (back.layoutParams as FrameLayout.LayoutParams).rightMargin = r + dp(8)
@@ -182,16 +205,27 @@ class MainActivity : Activity() {
     }
 
     private fun open(screen: View) {
-        for (v in listOf(home, dash, details)) v.visibility = if (v === screen) View.VISIBLE else View.GONE
+        for (v in listOf(home, dash, sensors, details)) v.visibility = if (v === screen) View.VISIBLE else View.GONE
         back.visibility = if (screen === home) View.GONE else View.VISIBLE
+        root.swipes = driving()
+        if (screen === sensors) {
+            mayLocate()
+            sensors.start()
+        } else sensors.stop()
+        keepAwake()
         // Android's back gesture means the same as the button; on the start screen it leaves the app.
         if (Build.VERSION.SDK_INT >= 33) {
             (backCallback as? OnBackInvokedCallback)?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
-            backCallback = if (screen === home) null else OnBackInvokedCallback { goHome() }.also {
+            backCallback = if (screen === home) null else OnBackInvokedCallback { goBack() }.also {
                 onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
             }
         }
     }
+
+    /** The dash or the page beside it. */
+    private fun driving() = dash.visibility == View.VISIBLE || sensors.visibility == View.VISIBLE
+
+    private fun goBack() = if (sensors.visibility == View.VISIBLE) open(dash) else goHome()
 
     /** The car stays connected behind the start screen; the demo ends. */
     private fun goHome() {
@@ -206,7 +240,7 @@ class MainActivity : Activity() {
     @Deprecated("Android 12 and older; newer ones use the callback in open()")
     @SuppressLint("GestureBackNavigation")      // newer ones are handled
     @Suppress("DEPRECATION")
-    override fun onBackPressed() = if (home.visibility == View.VISIBLE) super.onBackPressed() else goHome()
+    override fun onBackPressed() = if (home.visibility == View.VISIBLE) super.onBackPressed() else goBack()
 
     /** Dialogs bring the system bars back, so hide them each time focus returns. */
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -235,13 +269,17 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         resumeLastDevice()
-        if (dash.visibility == View.VISIBLE) startPhoneLog()
+        if (usePhone.isChecked) startPhoneG()
+        if (driving()) startPhoneLog()
+        if (sensors.visibility == View.VISIBLE) { sensors.start(); keepAwake() }
         handler.post(refresh)
     }
 
     override fun onStop() {
         super.onStop()
         handler.removeCallbacks(refresh)
+        sensors.stop()
+        phoneG.stop()
         stopPhoneLog()              // Android gives an app in the background no sensors
         end()
     }
@@ -265,10 +303,10 @@ class MainActivity : Activity() {
         rows.notifyDataSetChanged()
     }
 
-    /** The HUD never sleeps, so neither does this while it has a source or is recording. */
+    /** The HUD never sleeps, so neither does this while it has a source, is recording or shows the phone's sensors. */
     private fun keepAwake() {
         val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        if (session != null || recorder != null) window.addFlags(flag) else window.clearFlags(flag)
+        if (session != null || recorder != null || sensors.running || (phoneG.running && driving())) window.addFlags(flag) else window.clearFlags(flag)
     }
 
     // ---- the phone's own GPS and IMU ----
@@ -279,6 +317,16 @@ class MainActivity : Activity() {
         recorder = PhoneRecorder(this, version) { phoneLogText.text = it }
         keepAwake()
     }
+
+    /** From when the switch is on and the app open, not just the dash: it needs its 5 s parked. */
+    private fun startPhoneG() {
+        mayLocate()                                 // without it there is no GPS, and the status line says so
+        phoneG.start()
+        keepAwake()
+    }
+
+    /** The demo shows its own. */
+    private fun phoneShown() = usePhone.isChecked && session !is DemoSession
 
     private fun stopPhoneLog() {
         recorder?.stop()
@@ -309,8 +357,10 @@ class MainActivity : Activity() {
     private fun showDriver(s: Snapshot?) {
         val blinkOn = SystemClock.elapsedRealtime() / 250 % 2 == 0L        // 2 Hz, as the HUD
         val values = s?.frame?.values ?: emptyMap()
-        val d = Dash.of(s?.schema, values, stale, s?.track, s?.sectors, s?.g ?: emptyList(), s?.gLimits ?: emptyList())
+        val d = Dash.of(s?.schema, values, stale, s?.track, s?.sectors, s?.g ?: emptyList(), s?.gLimits ?: emptyList(),
+            if (phoneShown()) phoneG.view() else null)
         d.track?.let { status.append("  \u00B7  $it") }
+        if (phoneShown()) status.append("  \u00B7  " + getString(if (phoneG.hasGps) R.string.phone_g_on else R.string.phone_g_no_gps))
         recorder?.let {
             status.append("  \u00B7  " + getString(when {
                 it.failed -> R.string.phone_log_failed_short
@@ -325,6 +375,7 @@ class MainActivity : Activity() {
         logging.isEnabled = newSession.isEnabled
         logging.setText(if (car != null && !car.logging) R.string.start_logging else R.string.stop_logging)
         dash.show(d, status.text.toString(), !stale, blinkOn)
+        sensors.show(status.text.toString(), !stale)
         driver.text = DriverView.lines(s?.schema, values, stale, blinkOn)
             .joinToString("\n") { (label, text) -> label.padEnd(9) + text }
     }
@@ -410,8 +461,15 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         if (code == ASK_LOCATION) {
             if (results.isEmpty()) return               // interrupted, not answered
-            if (!PhoneRecorder.allowed(this)) { phoneLog.isChecked = false; tell(R.string.phone_log_permission) }
-            else if (dash.visibility == View.VISIBLE) startPhoneLog()
+            if (PhoneRecorder.allowed(this)) {
+                if (usePhone.isChecked) startPhoneG()
+                if (driving()) startPhoneLog()
+                if (sensors.visibility == View.VISIBLE) sensors.start()
+            } else if (phoneLog.isChecked || usePhone.isChecked) {
+                phoneLog.isChecked = false
+                usePhone.isChecked = false
+                tell(R.string.phone_log_permission)
+            }
             return
         }
         if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) listDevices()
@@ -494,6 +552,7 @@ class MainActivity : Activity() {
         const val ANSWER_MS = 10_000L           // opening a log can hold the car up for seconds
         const val LAST_DEVICE = "lastDevice"
         const val PHONE_LOG = "phoneLog"
+        const val PHONE_G = "phoneG"
         const val ASK_LOCATION = 2
     }
 }

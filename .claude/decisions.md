@@ -21,6 +21,43 @@ Loaded on the tick after a track is detected, so the card cannot delay the cross
 the first delta may come a moment late. `BEST.DAT` remains for an "any track" upload.
 Details: `estimator.md`, "A reference lap for each venue".
 
+## A car without the Due: phone computes, ESP32 connects
+
+**2026-12-29 · Status: planned on `dev/phoneSensors`, nothing built; the Due stays the working system**
+
+The project owner plans to wire the Venus GPS and the XBee to the ESP32. The phone
+then does what the Due did: lap timing, sectors, delta, race control, telemetry
+to the pit, backfill and logging, with its own IMU. Bluetooth has to carry GPS
+and pit commands to the phone and telemetry back at the same time. The app must
+hold the track files and reference laps that are on the car's SD card. The ESP32's
+code is in its own project and is not changed from here.
+
+Tracks load from a folder on the phone, the same `.TRK` files as the card; none are
+bundled in the app, so the private venue stays private. Each track's reference lap
+sits beside it with the suffix `_refLap` (`LAGSECCW.TRK`, `LAGSECCW_refLap.csv`),
+one per track. The pit uploads one with the same `REF` commands as to the Due.
+
+Why the Venus and not the phone's GPS: 20 Hz against a measured 1 Hz (Pixel 8 Pro).
+The phone's IMU is quieter than the MPU-9150, but that was not the reason: tilt and
+GPS error, not IMU noise, limit accuracy.
+
+## The phone's own sensors may fill the g-meter and calibration
+
+**2026-12-29 · Status: implemented on `dev/phoneSensors` (app 0.24); replayed, not yet driven**
+
+The project owner is considering a car without the Due: the GPS read by the ESP32 and
+sent to the phone, with the phone's IMU and computing. First step: the car's
+calibration is ported to the app and a switch chooses the car's or the phone's
+sensors for the CAL box and g-meter. Lap timing stays on the car.
+
+A phone's GPS may give only one fix a second, so the port does not differentiate a
+smoothed speed at every IMU sample as the car does. It averages the IMU over each
+stretch between fixes; the model is linear, so it holds for averages. The six-state
+filter is not ported: once up is solved from the motion there is no offset left for
+its bias state to take out.
+
+Rejected for now: GPS through the ESP32 (to follow, after data from the phones).
+
 ## Laps are counted generously, records are strict
 
 **2026-12-27 · Status: implemented, flashed; replayed over every log, not yet driven**
