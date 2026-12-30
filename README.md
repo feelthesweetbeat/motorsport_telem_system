@@ -36,7 +36,7 @@ carries telemetry at 115200. Full pin map in
   own 10 Hz stream, including everything the HUD shows. The app is in
   [android/](android/README.md).
 - **Lap timing on the car**: start/finish crossing with hysteresis, sector
-  times, predicted lap, delta to best, `BEST.DAT` tagged by venue name.
+  times, predicted lap, delta to best, a reference lap per venue.
 - **A venue per file, and nothing else**: `*.TRK` in `/TRACKS` is the only venue
   source. int16 decimetres, CRC'd, lazy-loaded on arrival.
 - **6-state fused estimate** (N/E/V/PSI/BG/BA) at 40 Hz with gated position
@@ -48,10 +48,11 @@ carries telemetry at 115200. Full pin map in
 ## SD card layout
 
 ```
-/TRACKS/NAME.TRK      one venue a file: centreline, start/finish line,
+/TRACKS/NAME.REF      its reference lap
+        NAME.TRK      one venue a file: centreline, start/finish line,
                       sectors and projection window
 /CONFIG/CAL.TXT       fusion calibration, written by CAL SAVE, read at boot
-        BEST.DAT      the one reference lap, tagged by venue name
+        BEST.DAT      for any venue
 /LOGS/TLMnnn.CSV      one file a power-up, numbered one past the highest
 ```
 

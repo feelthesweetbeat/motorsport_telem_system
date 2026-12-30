@@ -12,7 +12,9 @@ the day's main result, not complete logs.
 
 ## 2026-12-29
 
-App 0.21, driving screen rearranged. Once calibrated, the CAL box becomes a g-meter: a dot, a 5 s red tail, and a white curve of the most g in each of 72 directions (curb hits ignored), purple where this lap raised it. New flags blink for 3 s. No firmware change. Tested on the PC, not yet on a phone.
+App 0.21, driving screen rearranged. Once calibrated, the CAL box becomes a g-meter: a dot, a 5 s red tail, and a white curve of the most g in each of 72 directions (curb hits ignored), purple where this lap raised it. New flags blink for 3 s. Tested on the PC, not yet on a phone.
+
+Firmware: a reference lap per track, `/TRACKS/<NAME>.REF`. Tested on the PC (79 checks) and on the car with uploads for two tracks and a restart; not yet driven.
 
 ## 2026-12-28
 

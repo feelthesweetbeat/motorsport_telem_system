@@ -72,8 +72,8 @@ these must hold; otherwise the lap is only counted.
 
 Why 5 mph: 1 m of position error is 0.45 s there, and 1.5 s at 1.5 mph.
 
-It must then also be faster than the reference, or the first lap at a track the
-reference is not for, and the reference must not be locked.
+It must then also be faster than that track's reference, which must not be locked,
+or be the first lap at a track that has none. Each track has its own.
 
 Sector bests need a full lap too. Sector 1 also needs a clean start and sector 3
 a clean end; sector 2 touches neither end, so it does not. After **New session**

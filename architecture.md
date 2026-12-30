@@ -202,9 +202,9 @@ sentence
 **C13 Predictive delta and best lap** (`lapStoreSample`,
 `lapUpdatePrediction`, `lapComplete`)
 - Inputs: lap distance, elapsed time and crossings (C11); a reference from
-  `BEST.DAT` or `REF`
+  the track's `.REF` file or `REF`
 - Outputs: `deltaBest`, `predictedLap`, `bestLap`; a new reference, saved to
-  `BEST.DAT`, when a lap is faster
+  that file, when a lap is faster
 
 **C14 Telemetry, logging and backfill** (`binSendFrame`, `logPump`, `fillPump`)
 - Inputs: every channel above; race flag, pit call and pit speed from the pit;

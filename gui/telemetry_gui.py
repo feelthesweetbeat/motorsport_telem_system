@@ -1014,7 +1014,7 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         self.triad = None         # last !TRIAD / !TRIADSTAT from the car
         self.car_best = 0.0
         self.car_best_locked = False
-        # Which venue the car's single reference lap belongs to, from "!BEST".
+        # Which venue the reference lap in use belongs to, from "!BEST".
         # "" from a car too old to say, "any" for an untagged upload.
         self.car_best_track = ""
         self.track = None                 # live projection target, if chosen
@@ -1198,7 +1198,8 @@ class TelemetryWindow(QtWidgets.QMainWindow):
                 ("Lock", "LOCK", "Pin the current reference; a faster lap will "
                                  "not replace it"),
                 ("Auto", "AUTO", "Let any faster lap become the reference"),
-                ("Clear", "CLEAR", "Discard the reference lap and start over")):
+                ("Clear", "CLEAR", "Delete the reference lap for this track, on the "
+                                   "card too. Other tracks keep theirs")):
             b = QtWidgets.QPushButton(label)
             b.setToolTip(tip)
             b.clicked.connect(lambda _=False, a=arg: self._send_line("BEST " + a))
@@ -1621,8 +1622,8 @@ class TelemetryWindow(QtWidgets.QMainWindow):
         best = ("best %.3f s%s" % (self.car_best,
                                    " LOCKED" if self.car_best_locked else "")
                 if self.car_best > 0 else "no best lap")
-        # The car holds ONE reference and uses it only where its venue tag
-        # matches, so a time with no venue beside it is half the story: at the
+        # The car uses a reference only where its venue tag matches, and older
+        # firmware holds just one, so a time with no venue beside it is half the story: at the
         # wrong track that "best" produces no delta at all.
         if self.car_best > 0 and self.car_best_track:
             here = self.car_track[0] if self.car_track else None

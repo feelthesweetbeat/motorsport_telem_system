@@ -1360,12 +1360,9 @@ class LapAnalysis(QtWidgets.QWidget):
     def upload_reference(self):
         """Send a reference lap to the car: the selected lap, or the loaded one.
 
-        The car keeps exactly ONE reference - `refBest[]` in RAM and BEST.DAT on
-        the card, tagged with the venue it belongs to - and every upload
-        replaces it. There is no per-venue library on the car and this must not
-        pretend there is: what it can do is make sure the single reference is
-        tagged with the right venue, because the car only applies it where the
-        tag matches.
+        The car keeps one reference PER VENUE (/TRACKS/<name>.REF) and an upload
+        replaces only that venue's, so it must be tagged with the right one.
+        Firmware before 2026-12-29 kept a single one, which this also works with.
         """
         est = getattr(self, "estimator", None)
         if est is None or not (est.worker and est.worker.isRunning()):
@@ -1422,14 +1419,14 @@ class LapAnalysis(QtWidgets.QWidget):
         # a lap that never existed, so the car refuses any line that fails it.
         from estimator_tab import crc16
         lines = [ln + "*%04X" % crc16(ln[4:].encode("ascii")) for ln in lines]
-        # Ask the car what it ends up holding. One reference, one venue - and
-        # now it is read back rather than assumed.
-        lines.append("BEST")
+        # Read back what the car now holds for that venue, rather than assume it.
+        # Older firmware ignores the number and reports its one reference.
+        lines.append("BEST" if track == 255 else "BEST %d" % track)
 
         est.send_lines(lines, "%s, %d points from %s; %s"
                                % (label, count, src, venue_note))
         self._say("uploading %s as the car's reference (%d lines) - it "
-                  "replaces whatever reference the car held. Watch the "
+                  "replaces the one the car held for that venue. Watch the "
                   "Estimator Setup log." % (label, len(lines)), 10000)
 
     def _selected_lap(self):
@@ -1574,7 +1571,7 @@ class LapAnalysis(QtWidgets.QWidget):
         The boundaries go in METRES. The spin boxes are a percentage of lap
         length, but the car knows its own lap length and a percentage would
         quietly mean something different if a centreline were ever re-fetched
-        at a slightly different length. They are stored in BEST.DAT alongside
+        at a slightly different length. The car stores them in the file with
         the reference, so they belong to the track in the same way and survive
         a power cycle with it.
 
@@ -1626,9 +1623,8 @@ class LapAnalysis(QtWidgets.QWidget):
 
         The compiled list here is a guess about a car that can be re-ordered
         from its card. Where the car has told us what it holds, that is the
-        authority - and getting the id right is the whole of "one reference per
-        venue", because the car applies its single reference only where the tag
-        matches.
+        authority - and getting the id right matters, because the car files the
+        reference under that venue and uses it only there.
         """
         table = getattr(est, "car_tracks", None)
         if not table:
@@ -1646,9 +1642,8 @@ class LapAnalysis(QtWidgets.QWidget):
     def _resolve_venue(self, venue, est):
         """(track id to send, note for the log), or None if the user cancelled.
 
-        The car stores one reference and compares against it only where
-        `bestTrackId` matches the venue it has detected - or everywhere, if the
-        tag is 255. So this is where a reference stops being "a lap" and
+        The car stores a reference for each venue and uses it only there. One
+        tagged 255 is used wherever a venue has none of its own. So this is where a reference stops being "a lap" and
         becomes "the reference FOR Chuckwalla reverse".
         """
         table = getattr(est, "car_tracks", None) or {}
@@ -1671,14 +1666,14 @@ class LapAnalysis(QtWidgets.QWidget):
                         "This lap is from %s, and the car has no venue by that "
                         "name%s.\n\nIt can still be uploaded, but it will be "
                         "stored as \"any venue\" and the car will compare "
-                        "against it wherever it is - including at a track it "
-                        "was not driven at.\n\nUpload it untagged?"
+                        "against it at every venue that has no reference of its "
+                        "own.\n\nUpload it untagged?"
                         % (venue or "an unknown track",
                            "" if table else " (its venue table has not been "
                            "read - connect and it is asked for automatically)")
                 ) != QtWidgets.QMessageBox.Yes:
                     return None
-                return 255, "untagged: the car will use it at any venue"
+                return 255, "untagged: used where a venue has no reference of its own"
             return slot, ("tagged %s (slot %d), so the car uses it only there"
                           % (venue, slot))
 
@@ -1687,8 +1682,8 @@ class LapAnalysis(QtWidgets.QWidget):
             if QtWidgets.QMessageBox.question(
                     self, "Venue does not match",
                     "This lap was driven at %s (slot %d), but the venue picker "
-                    "says %s.\n\nThe car keeps ONE reference and applies it "
-                    "only where the tag matches, so tagging it %s would show a "
+                    "says %s.\n\nThe car uses a reference only at the venue it "
+                    "is tagged with, so tagging it %s would show a "
                     "confident delta there against a lap nobody drove there."
                     "\n\nSend it tagged %s anyway?"
                     % (venue, slot, other, other, other)

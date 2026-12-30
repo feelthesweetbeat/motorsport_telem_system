@@ -1243,7 +1243,7 @@ class EstimatorSetup(QtWidgets.QWidget):
                          ", ".join("%d=%s" % (i, self.car_tracks[i])
                                    for i in sorted(self.car_tracks))))
         if msg.startswith("!BEST,"):
-            # The car reporting its ONE reference lap - time, lock state, and
+            # The car reporting a reference lap - time, lock state, and
             # (newer firmware) the venue it is tagged with and its length.
             self.car_best = msg
         if cmd == "CAL?" and ok and getattr(self, "_pending_read", None):

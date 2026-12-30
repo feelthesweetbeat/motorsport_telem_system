@@ -10,6 +10,17 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## The car keeps a reference lap for each track
+
+**2026-12-29 · Status: implemented, flashed, tested on the bench; not yet driven**
+
+The project owner asked for it: with one `BEST.DAT`, a first lap at Laguna Seca would
+have replaced the Chuckwalla reference. Now `/TRACKS/<NAME>.REF` beside each `.TRK`.
+The SD library only does 8.3 names, hence the bare extension.
+Loaded on the tick after a track is detected, so the card cannot delay the crossing;
+the first delta may come a moment late. `BEST.DAT` remains for an "any track" upload.
+Details: `estimator.md`, "A reference lap for each venue".
+
 ## Laps are counted generously, records are strict
 
 **2026-12-27 · Status: implemented, flashed; replayed over every log, not yet driven**

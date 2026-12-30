@@ -27,10 +27,10 @@ WHAT GOES IN THE FILE, AND WHAT DOES NOT.
 
 Everything about the venue: the centreline, the start/finish line, the sector
 boundaries, the lap length, the projection search window. Nothing about the
-session - a reference lap is not a property of a venue and stays in BEST.DAT.
+session - a reference lap is not a property of a venue and stays in its .REF file.
 
 Sectors in particular MOVE here. They used to reach the car only inside
-BEST.DAT, which holds one reference lap for the whole car, so the boundaries in
+BEST.DAT, which held one reference lap for the whole car, so the boundaries in
 it belonged to whichever venue was driven last.
 
 Points are int16 DECIMETRES east/north of the venue's own origin: 4 bytes a

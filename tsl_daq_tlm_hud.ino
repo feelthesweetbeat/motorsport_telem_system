@@ -857,8 +857,8 @@ static void sdSendBlock(uint32_t index) {
 
 /* ----= SD Card Methods =--- */
 // ---- Card layout --------------------------------------------------------
-// Files are grouped by kind: the *.TRK venues in /TRACKS, CAL.TXT and
-// BEST.DAT in /CONFIG, TLMnnn.CSV in /LOGS. A card
+// Files are grouped by kind: the *.TRK venues and their *.REF reference laps in
+// /TRACKS, CAL.TXT (and BEST.DAT, see refBoot) in /CONFIG, TLMnnn.CSV in /LOGS. A card
 // root holding two hundred session logs plus the handful of files that decide
 // how the car behaves is not something you can read at a glance, and deleting
 // the wrong one of those is expensive.
@@ -4266,7 +4266,10 @@ bool     refLocked = false;         // reference pinned by the GUI, not auto
 // that consumes it is defined after the lap engine - it needs TRACKS and
 // refBest, which are here, and crc16, which is further up still.
 extern bool bestSavePending;
+extern bool refLoadPending;
 extern char bestTrackName[20];
+static void refService(void);
+static void bestReport(void);
 
 // Is the stored reference lap for the venue the car is at?
 //
@@ -5298,7 +5301,7 @@ static void sectorReset() {
 // centreline loads.
 //
 // This is the right owner for them. They used to come only from BEST.DAT,
-// which holds ONE reference lap for the whole car, so the boundaries in it
+// which held ONE reference lap for the whole car, so the boundaries in it
 // belonged to whichever venue was driven last - and a Buttonwillow sector 1
 // applied at Laguna Seca splits the lap at a number that means nothing. The
 // GUI still sends SEC to move them, and that still wins until the next load.
@@ -5407,6 +5410,8 @@ static void handleLapsCommand() {
 // increase and sit inside the lap; anything else is refused rather than stored,
 // because a boundary past the finish line would simply never be crossed and the
 // sector would read zero for the rest of the session with no clue why.
+static uint32_t refUpAwayMs = 0;       // when a REF for another venue ended; 0 = none
+static bool refUpSectors(float b1, float b2);
 static void handleSecCommand(const char* line) {
   const char* a = line + 3;
   while (*a == ' ') a++;
@@ -5441,6 +5446,7 @@ static void handleSecCommand(const char* line) {
       Serial1.println(F("!ERR,SEC boundaries must increase from zero"));
       return;
     }
+    if (refUpSectors(b1, b2)) return;
     // A crossing of the old boundary says nothing about the new one.
     if (sectorBound[0] != b1 || sectorBound[1] != b2) sectorReset();
     sectorBound[0] = b1;
@@ -6078,23 +6084,20 @@ static void lapComplete(uint32_t nowMs, bool endClean) {
   const bool full = lapMapped ? (lapSeen == 3) : !lapLost;
   const bool record = full && lapStartClean && endClean;
   float lapS = (nowMs - lapStartMs) / 1000.0f;
+  // Only if the tick has not run since the track was detected (a download is
+  // on): this lap must be compared with the stored reference, not replace it.
+  if (refLoadPending) refService();
   uint32_t refWas[SECTOR_COUNT];      // before this lap can replace it
   refSectors(refWas);
   if (lapS >= LAP_MIN_SECONDS && refCurCount > 0) {
-    // A faster lap, OR any lap at a venue the stored reference is not for.
-    // The second half matters because there is only ONE reference and it is
-    // applied only where its tag matches: a 76 s testbed reference carried to
-    // Chuckwalla loses every comparison against a 132 s lap, so without this
-    // the car would run the whole weekend with no reference it can use and
-    // never learn the one for the venue it is actually at.
-    // bestHere() covers one more case than comparing slot numbers did: a
-    // reference tagged for a venue whose file is no longer on the card is
-    // foreign everywhere, so the first lap of the day replaces it instead of
-    // the car carrying an unusable reference all weekend.
+    // A faster lap, or the first at a venue with no reference. Each venue has its
+    // own (refService() loads it), so nothing is lost by taking this one. A
+    // reference for elsewhere can still be held if the card would not read.
     const bool foreign = (bestLapMs != 0) && (trackId != TRACK_NONE)
                          && !bestHere();
     bool better = (bestLapMs == 0) || foreign || (lapS * 1000.0f < bestLapMs);
-    if (better && record && !refLocked) {
+    // The lock protects a reference. With none here there is nothing to protect.
+    if (better && record && (!refLocked || foreign || bestLapMs == 0)) {
       bestLapMs = (uint32_t)(lapS * 1000.0f);
       memcpy(refBest, refCur, sizeof(refBest));
       refBestCount = refCurCount;
@@ -6102,28 +6105,15 @@ static void lapComplete(uint32_t nowMs, bool endClean) {
       // Straight onto the card, so a faster lap survives a power cycle - but
       // written on the next tick, not here: see bestSavePending.
       bestSavePending = true;
-      char hadTrk[sizeof(bestTrackName)];
-      strncpy(hadTrk, bestTrackName, sizeof(hadTrk));
-      hadTrk[sizeof(hadTrk) - 1] = '\0';
       // Earned here, so it belongs here - recorded by NAME, which survives
       // the table being rebuilt around it.
       strncpy(bestTrackName, trackName(trackId), sizeof(bestTrackName));
       bestTrackName[sizeof(bestTrackName) - 1] = '\0';
       Serial.print(F("new best lap "));
       Serial.print(lapS, 3);
-      Serial.print(F(" s"));
-      if (foreign) {
-        // Not a faster lap - a lap HERE, replacing a reference for somewhere
-        // else. Worth saying plainly: the previous one is gone.
-        Serial.print(F(" - first lap at "));
-        Serial.print(trackName(trackId));
-        Serial.print(F(", replacing the reference for "));
-        Serial.print(hadTrk[0] ? hadTrk : "ANY venue");
-        Serial.print(F(" (BEST LOCK keeps one across venues)"));
-      }
-      Serial.println();
-      Serial1.print(F("!BEST,"));
-      Serial1.println(lapS, 3);
+      Serial.print(F(" s at "));
+      Serial.println(trackName(trackId));
+      bestReport();
     }
     lapCount++;
     // Milliseconds straight from the clock, not via the float seconds: the pit
@@ -6159,6 +6149,7 @@ static void trackDetected(uint8_t i, uint32_t atMs, bool clean) {
   Serial1.print(',');
   Serial1.println(trackName(i));
   linePendMs[i] = 0;
+  refLoadPending = true;               // on the next tick, not at the line
   lapBegin(atMs, clean);
 }
 
@@ -6509,158 +6500,275 @@ static void lapEngine() {
 }
 
 
-// ---- best lap on the card -------------------------------------------------
-// The reference profile is the only thing on this car that takes a session to
-// earn and was previously lost on every power cycle - come back from a red
-// flag and the predictive delta had nothing to compare against until a fresh
-// lap had been set. It is ~1.2 kB, so the card is the obvious home.
+// ---- reference laps on the card --------------------------------------------
+// ONE A VENUE since 2026-12-29: /TRACKS/<NAME>.REF beside <NAME>.TRK. The SD
+// library only does 8.3 names, hence the bare extension. One is in RAM at a time
+// (refBest[]), loaded when its venue is detected or forced. /CONFIG/BEST.DAT, the
+// single reference before that, now only holds one uploaded for "any venue",
+// which is used where a venue has none of its own.
 //
-// The file is binary rather than text: it is written at a start/finish
-// crossing, and 600 formatted integers cost far more time there than 600 raw
-// ones. Deliberately NOT sent back to the PC - see handleRefCommand().
+// Binary, because it is written just after a start/finish crossing, and 600
+// formatted integers cost far more time there than 600 raw ones.
+#define REF_EXT     ".REF"
 #define BEST_FILE   "BEST.DAT"
-// "BL03". BL01 -> BL02 when lapDistM changed from an integral of ground speed
-// to a centreline projection, because the profile is indexed by that axis and
-// an old file would be misaligned by metres rather than obviously wrong.
-// BL02 -> BL03 when the sector boundaries joined it, which changed the struct.
-// BL04, not BL03: lapDistM is now measured from the start/finish line rather
-// than from the centreline table's own origin. A reference written under the
-// old convention is still perfectly readable and completely misindexed - on
-// the testbed it would be 558.3 m out - so it is rejected and re-learned
-// rather than silently applied.
-// BL05: the venue is tagged by NAME instead of by slot number, which moved 20
-// bytes into the header. An old file read as a new one would take its name out
-// of what used to be lapMs, count and the sector boundaries, so the magic has
-// to change even though nothing about the profile itself did.
-#define BEST_MAGIC  0x424C3035UL      // "BL05"
+// "BL05". Raised whenever the struct changes or lapDistM is measured another way:
+// an old profile would be misaligned by metres, not obviously wrong.
+#define BEST_MAGIC  0x424C3035UL
 
 struct BestHeader {
   uint32_t magic;
-  // The VENUE'S OWN NAME, not its position in the table. The table is built
-  // at boot from the card's *.TRK files; this file outlives every edit to
-  // them, so a number here means a different circuit as soon as a venue file
-  // is added or removed. Empty = "any venue".
-  char     track[20];
+  char     track[20];                 // the VENUE'S OWN NAME; empty = "any venue"
   uint32_t lapMs;
   uint16_t count;                     // how many REF_STEP_M points follow
-  uint16_t reserved;
+  uint16_t crc;                       // over the points; 0 = not given (older)
   float    sector[SECTOR_COUNT - 1];  // boundaries, metres into the lap
 };
 
-// Written on the next telemetry tick rather than inside lapComplete(). The
-// crossing is the worst moment to block: a 1.2 kB write is several
-// milliseconds, and it would land exactly as the car passes the line at speed,
-// stuttering the 40 Hz loop at the one point in the lap where the timing
-// matters most.
+// Both are served on the next telemetry tick, not inside lapComplete() or
+// trackDetected(). The crossing is the worst moment to block: the card can hold
+// up the loop for 0.1 s, at the one point where the timing matters most.
 bool bestSavePending = false;
+bool refLoadPending = false;
 
-// THE CAR HOLDS EXACTLY ONE REFERENCE LAP: refBest[] here, BEST.DAT on the
-// card. Not one per venue - there is no table - so every upload and every
-// faster lap REPLACES it, and the tag below is what stops the survivor being
-// applied somewhere it means nothing.
-//
-// Which venue the loaded reference was set at, by name, or "" for "any". A
-// reference is only compared against once the detected venue matches - see
-// bestHere(), which is where that comparison lives: the profile is indexed by
-// distance into the lap, so a Chuckwalla lap applied at the testbed would
-// produce a confident delta against a lap that never happened here.
+// Whose reference refBest[] holds, by name, or "" for "any". It is only compared
+// against where that is the venue - see bestHere(): the profile is indexed by
+// distance into the lap, so elsewhere it would give a confident delta against a
+// lap that never happened.
 char bestTrackName[20] = "";
 
-static bool bestSave() {
+// Directory and file for a venue's reference, "" = the one for any venue. False
+// if the card has no such venue.
+static bool refWhere(const char* name, const char** dir, char* file) {
+  if (!*name) {
+    *dir = DIR_CONFIG;
+    strcpy(file, BEST_FILE);
+    return true;
+  }
+  const uint8_t at = trackIndexOf(name);
+  if (at >= trackSlotN) return false;
+  const size_t n = strlen(trackSlot[at].file);
+  if (n < 5 || n > 12) return false;                   // "X.TRK" to 8.3
+  *dir = DIR_TRACKS;
+  strcpy(file, trackSlot[at].file);
+  strcpy(file + n - 4, REF_EXT);
+  return true;
+}
+
+// Reads one file's header, and its points if `points` is given. `points` is only
+// touched once the header has been found good. False if missing or damaged.
+static bool refReadFile(const char* dir, const char* file, BestHeader* h,
+                        uint16_t* points) {
   if (!sdReady && !sdBegin()) return false;
-  if (refBestCount == 0 || bestLapMs == 0) return false;
-  File f = sdCreate(DIR_CONFIG, BEST_FILE);
+  char* path = sdFound(dir, file);
+  if (!SD.exists(path)) return false;
+  File f = SD.open(path, FILE_READ);
   if (!f) return false;
+  bool ok = f.read((uint8_t*)h, sizeof(*h)) == (int)sizeof(*h)
+            && h->magic == BEST_MAGIC
+            && h->count > 0 && h->count <= REF_MAX_POINTS
+            && h->lapMs >= (uint32_t)(LAP_MIN_SECONDS * 1000.0f);
+  if (ok && points) {
+    const uint16_t n = (uint16_t)(h->count * sizeof(uint16_t));
+    ok = f.read((uint8_t*)points, n) == (int)n
+         && (h->crc == 0 || h->crc == crc16((const uint8_t*)points, n));
+  }
+  f.close();
+  h->track[sizeof(h->track) - 1] = '\0';
+  if (!ok) {
+    Serial.print(file);
+    Serial.println(F(" unreadable or not a reference - ignored"));
+  }
+  return ok;
+}
+
+// A venue's own reference, or "" for the any-venue one. The name inside must
+// agree: a file copied from the other direction must not be used for this one.
+static bool refRead(const char* name, BestHeader* h, uint16_t* points) {
+  const char* dir;
+  char file[13];
+  if (!refWhere(name, &dir, file) || !refReadFile(dir, file, h, nullptr)) return false;
+  if (strcasecmp(h->track, name) != 0) {
+    if (*name) {
+      Serial.print(file);
+      Serial.print(F(" is for "));
+      Serial.print(h->track[0] ? h->track : "any venue");
+      Serial.println(F(" - ignored"));
+    }
+    return false;
+  }
+  return !points || refReadFile(dir, file, h, points);
+}
+
+static bool refWrite(const char* name, uint32_t lapMs, const uint16_t* points,
+                     uint16_t count, const float* sec) {
+  const char* dir;
+  char file[13];
+  if (!count || !lapMs || !refWhere(name, &dir, file)) return false;
+  if (!sdReady && !sdBegin()) return false;
+  File f = sdCreate(dir, file);
+  if (!f) return false;
+  const uint16_t n = (uint16_t)(count * sizeof(uint16_t));
   BestHeader h;
   memset(&h, 0, sizeof(h));            // h.track must be NUL-padded, not junk
   h.magic = BEST_MAGIC;
-  // Save the venue the reference BELONGS to, by name. When the car detected
-  // the venue itself that is simply where we are; when the GUI uploaded a
-  // reference for "any venue" the name stays empty and travels with it.
-  const char* owner = bestTrackName[0] ? bestTrackName
-                      : (trackId < trackSlots() ? trackName(trackId) : "");
-  strncpy(h.track, owner, sizeof(h.track) - 1);
-  h.lapMs = bestLapMs;
-  h.count = refBestCount;
-  h.reserved = 0;
-  for (uint8_t i = 0; i < SECTOR_COUNT - 1; i++) h.sector[i] = sectorBound[i];
+  strncpy(h.track, name, sizeof(h.track) - 1);
+  h.lapMs = lapMs;
+  h.count = count;
+  h.crc = crc16((const uint8_t*)points, n);
+  for (uint8_t i = 0; i < SECTOR_COUNT - 1; i++) h.sector[i] = sec[i];
   bool ok = f.write((const uint8_t*)&h, sizeof(h)) == sizeof(h);
-  const size_t n = (size_t)refBestCount * sizeof(uint16_t);
-  ok = ok && f.write((const uint8_t*)refBest, n) == n;
+  ok = ok && f.write((const uint8_t*)points, n) == n;
   f.close();
   return ok;
 }
 
-// Reads BEST.DAT at boot. A profile from a DIFFERENT track is discarded rather
-// than applied: the reference is indexed by distance into the lap, so a
-// Chuckwalla lap loaded at the testbed would produce a confident delta against
-// a lap that never happened here.
-static bool bestLoad() {
-  if (!sdReady && !sdBegin()) return false;
-  char* bp = sdFound(DIR_CONFIG, BEST_FILE);
-  if (!SD.exists(bp)) return false;
-  File f = SD.open(bp, FILE_READ);
-  if (!f) return false;
-  BestHeader h;
-  bool ok = f.read((uint8_t*)&h, sizeof(h)) == (int)sizeof(h)
-            && h.magic == BEST_MAGIC
-            && h.count > 0 && h.count <= REF_MAX_POINTS
-            && h.lapMs >= (uint32_t)(LAP_MIN_SECONDS * 1000.0f);
-  if (ok) {
-    const size_t n = (size_t)h.count * sizeof(uint16_t);
-    ok = f.read((uint8_t*)refBest, n) == (int)n;
-  }
-  f.close();
-  if (!ok) {
-    Serial.println(F("BEST.DAT unreadable or not a reference - ignored"));
-    return false;
-  }
-  refBestCount = h.count;
-  bestLapMs = h.lapMs;
+// No reference in RAM. The files are untouched.
+static void refDrop(void) {
+  bestLapMs = 0;
+  refValid = false;
+  refBestCount = 0;
+  bestTrackName[0] = '\0';
+}
+
+// Takes up what refRead() has just put in refBest[].
+static void refAdopt(const BestHeader* h) {
+  bestLapMs = h->lapMs;
+  refBestCount = h->count;
   refValid = true;
-  for (uint8_t i = 0; i < SECTOR_COUNT - 1; i++) {
-    sectorBound[i] = isfinite(h.sector[i]) && h.sector[i] > 0.0f
-                     ? h.sector[i] : 0.0f;
+  memcpy(bestTrackName, h->track, sizeof(bestTrackName));
+  // The venue's own file decides the sectors; these only fill in for one that
+  // names none.
+  const uint8_t at = trackIndexOf(bestTrackName);
+  const bool given = at < trackSlotN && trackSlot[at].secBound[0] > 0.0f;
+  if (!given && isfinite(h->sector[0]) && isfinite(h->sector[1])
+      && h->sector[0] > 0.0f && h->sector[1] > h->sector[0]
+      && (sectorBound[0] != h->sector[0] || sectorBound[1] != h->sector[1])) {
+    sectorBound[0] = h->sector[0];
+    sectorBound[1] = h->sector[1];
+    sectorReset();
   }
-  // The track the reference BELONGS to, which is not the same as telling the
-  // car where it is. Setting trackId here looked tidier and was a bug: with a
-  // track already known, lapEngine's first crossing takes the "lap complete"
-  // branch instead of the "auto-detect, start the lap" one - so the first
-  // crossing after a reboot would record a lap whose time is the UPTIME, and
-  // a 60 s uptime against a 77 s reference would be adopted as a new best.
-  //
-  // Leaving trackId alone keeps auto-detection doing what it is for: the first
-  // crossing starts the lap. bestTrackId then only decides whether this
-  // reference may be USED once the venue is known.
-  // Whatever the file says, NUL-terminated whatever the file says. A name
-  // that no venue on this card answers to simply never matches, which is the
-  // right outcome: the reference is kept, reported, and not applied anywhere.
-  h.track[sizeof(h.track) - 1] = '\0';
-  strncpy(bestTrackName, h.track, sizeof(bestTrackName));
-  bestTrackName[sizeof(bestTrackName) - 1] = '\0';
-  Serial.print(F("best lap from " BEST_FILE ": "));
-  Serial.print(bestLapMs / 1000.0f, 3);
-  Serial.print(F(" s, "));
-  Serial.print(refBestCount);
-  Serial.print(F(" points"));
-  if (bestTrackName[0]) {
-    Serial.print(F(", for "));
-    Serial.print(bestTrackName);
-    // Said out loud, because this is the one state that used to be impossible
-    // to see: a reference for a venue the card no longer carries looks exactly
-    // like a usable one until a lap is timed and no delta appears.
-    if (trackIndexOf(bestTrackName) == TRACK_NONE)
-      Serial.print(F(" (no such venue on this card - it will not be used)"));
+}
+
+// Writes the reference in RAM to its venue's file if that is still owed.
+static void refFlush(void) {
+  if (!bestSavePending) return;
+  bestSavePending = false;
+  // SEC asks for a save too, and may come before there is a reference.
+  if (refBestCount == 0 || bestLapMs == 0) {
+    Serial.println(F("sectors noted; nothing to save until a reference lap exists"));
+    return;
+  }
+  const bool ok = refWrite(bestTrackName, bestLapMs, refBest, refBestCount, sectorBound);
+  Serial.print(F("reference lap for "));
+  Serial.print(bestTrackName[0] ? bestTrackName : "ANY venue");
+  Serial.println(ok ? F(" saved") : F(" save FAILED"));
+}
+
+// Tells the pit about a reference: "!BEST,<s>,<locked|auto>,<venue|any|none>,<points>"
+static void bestLine(uint32_t lapMs, const char* name, uint16_t count) {
+  Serial1.print(F("!BEST,"));
+  Serial1.print(lapMs / 1000.0, 3);
+  Serial1.print(refLocked ? F(",locked") : F(",auto"));
+  Serial1.print(',');
+  Serial1.print((!lapMs || !count) ? "none" : (*name ? name : "any"));
+  Serial1.print(',');
+  Serial1.println(count);
+}
+
+static void bestReport(void) { bestLine(bestLapMs, bestTrackName, refBestCount); }
+
+// Saves what is owed, then loads the detected venue's reference. Its own first,
+// then one for any venue, else none.
+static void refService(void) {
+  refFlush();
+  if (!refLoadPending) return;
+  refLoadPending = false;
+  if (trackId >= trackSlotN) return;
+  // Already held: uploaded, or driven, since it was last on the card.
+  if (refValid && bestTrackName[0] && bestHere()) return;
+  BestHeader h;
+  const bool any = refValid && !bestTrackName[0];
+  if (refRead(trackName(trackId), &h, nullptr)) {
+    refDrop();                         // the read goes over what was held
+    if (refRead(trackName(trackId), &h, refBest)) refAdopt(&h);
+  }
+  if (!refValid || !(any || bestHere())) {
+    refDrop();
+    if (refRead("", &h, refBest)) refAdopt(&h);
+  }
+  Serial.print(F("reference lap for "));
+  Serial.print(trackName(trackId));
+  if (refValid) {
+    Serial.print(F(": "));
+    Serial.print(bestLapMs / 1000.0f, 3);
+    Serial.println(bestTrackName[0] ? F(" s") : F(" s, the one for ANY venue"));
   } else {
-    Serial.print(F(", for ANY venue"));
+    Serial.println(F(": none yet"));
   }
-  Serial.println();
-  return true;
+  bestReport();
+}
+
+// Deletes the reference of the venue the car is at, or the one held if it is at
+// none. Other venues keep theirs.
+static void refClear(void) {
+  char name[20];
+  strncpy(name, trackId < trackSlotN ? trackName(trackId) : bestTrackName, sizeof(name));
+  name[sizeof(name) - 1] = '\0';
+  const bool any = refValid && !bestTrackName[0];
+  bestSavePending = false;
+  refLoadPending = false;
+  refDrop();
+  if (!sdReady && !sdBegin()) return;
+  const char* dir;
+  char file[13];
+  if (name[0] && refWhere(name, &dir, file)) sdForget(dir, file);
+  // BEST.DAT too if it was in use, or refBoot() would bring this one back from it.
+  BestHeader h;
+  if (refReadFile(DIR_CONFIG, BEST_FILE, &h, nullptr)
+      && (h.track[0] ? strcasecmp(h.track, name) == 0 : any))
+    sdForget(DIR_CONFIG, BEST_FILE);
+}
+
+// At boot. An any-venue reference is held until a venue is known. A BEST.DAT from
+// before references were per venue is copied to its venue's file, once: a file
+// already there is newer. trackId is NOT set from it: the first crossing would
+// then complete a lap timed from power-on instead of starting one.
+static void refBoot(void) {
+  BestHeader h;
+  if (refReadFile(DIR_CONFIG, BEST_FILE, &h, refBest)) {
+    const char* dir;
+    char file[13];
+    if (!h.track[0]) {
+      refAdopt(&h);
+      Serial.println(F("reference lap for ANY venue loaded from " BEST_FILE));
+    } else if (!refWhere(h.track, &dir, file)) {
+      Serial.print(F(BEST_FILE " is for "));
+      Serial.print(h.track);
+      Serial.println(F(", which this card has no venue file for"));
+    } else if (!SD.exists(sdFound(dir, file))) {
+      const bool ok = refWrite(h.track, h.lapMs, refBest, h.count, h.sector);
+      Serial.print(F(BEST_FILE " copied to " DIR_TRACKS "/"));
+      Serial.print(file);
+      Serial.println(ok ? F("") : F(" FAILED"));
+    }
+  }
+  if (!sdReady && !sdBegin()) return;
+  Serial.print(F("Reference laps:"));
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < trackSlotN; i++) {
+    if (!refRead(trackName(i), &h, nullptr)) continue;
+    Serial.print(' ');
+    Serial.print(trackName(i));
+    Serial.print(' ');
+    Serial.print(h.lapMs / 1000.0f, 3);
+    n++;
+  }
+  Serial.println(n ? F("") : F(" none"));
 }
 
 // ---- "REF": upload a reference lap from the ground station ----------------
 // The GUI picks a lap out of a recorded log and sends its time-versus-distance
-// profile here. Three rules, and the first is the one that makes it correct at
+// profile here. Four rules, and the first is the one that makes it correct at
 // all:
 //
 //  1. THE PC MUST MEASURE DISTANCE THE WAY THE CAR DOES. The reference is
@@ -6676,7 +6784,8 @@ static bool bestLoad() {
 //  2. Every line is checksummed and acknowledged, as CAL is. A reference
 //     corrupted in flight would produce a plausible delta against a lap that
 //     never existed.
-//  3. It is write-only. There is deliberately no command to read the profile
+//  3. Each venue has its own (refService), so an upload replaces only that one's.
+//  4. It is write-only. There is deliberately no command to read the profile
 //     back, so the car cannot be asked to spend airtime re-sending 1.2 kB of
 //     data the PC already has.
 //
@@ -6692,6 +6801,32 @@ static uint16_t refUpCount = 0;
 static uint32_t refUpLapMs = 0;
 static uint8_t  refUpTrack = TRACK_NONE;
 static bool     refUpActive = false;
+
+// The upload just received, to its venue's file.
+static bool refUpWrite(const float* sec) {
+  return refUpTrack < trackSlotN
+         && refWrite(trackName(refUpTrack), refUpLapMs, refUpBuf, refUpCount, sec);
+}
+
+// The GUI sends the venue's sectors (SEC) straight after its reference. If that
+// was for a venue the car is not at, they go in that file: applied here they
+// would split this venue's laps in the wrong places. True if taken.
+static bool refUpSectors(float b1, float b2) {
+  const bool mine = refUpAwayMs != 0 && (int32_t)(millis() - refUpAwayMs) < 10000
+                    && !refUpActive;
+  refUpAwayMs = 0;
+  if (!mine) return false;
+  const float sec[SECTOR_COUNT - 1] = {b1, b2};
+  if (!refUpWrite(sec)) {
+    Serial1.println(F("!ERR,SEC could not write the file"));
+    return true;
+  }
+  Serial1.print(F("!SEC,"));
+  Serial1.print(b1, 1);
+  Serial1.print(',');
+  Serial1.println(b2, 1);
+  return true;
+}
 
 static void handleRefCommand(const char* line) {
   const char* a = line + 3;                      // past "REF"
@@ -6712,12 +6847,8 @@ static void handleRefCommand(const char* line) {
   }
 
   if (strncasecmp(body, "CLEAR", 5) == 0) {
-    refValid = false;
-    refBestCount = 0;
-    bestLapMs = 0;
-    bestTrackName[0] = '\0';          // the venue tag goes with the reference
     refUpActive = false;
-    sdForget(DIR_CONFIG, BEST_FILE);
+    refClear();
     Serial1.println(F("!REF,CLEAR,ok"));
     return;
   }
@@ -6780,44 +6911,37 @@ static void handleRefCommand(const char* line) {
         return;
       }
     }
-    // There is ONE reference. This upload replaces whatever was held, so say
-    // what is being lost - a reference silently swapped for another venue's is
-    // the kind of thing only noticed from a wrong delta at the next session.
-    const uint32_t hadMs = bestLapMs;
-    char hadTrk[sizeof(bestTrackName)];
-    strncpy(hadTrk, bestTrackName, sizeof(hadTrk));
-    hadTrk[sizeof(hadTrk) - 1] = '\0';
-    const uint16_t hadN = refBestCount;
-    memcpy(refBest, refUpBuf, sizeof(refBest));
-    refBestCount = refUpCount;
-    bestLapMs = refUpLapMs;
-    refValid = true;
-    // Which venue it belongs to, not where we are. The upload names a slot,
-    // which is fine - it was resolved against the live table seconds ago, in
-    // REF BEGIN - but what gets STORED is that slot's name.
-    if (refUpTrack == TRACK_NONE) {
-      bestTrackName[0] = '\0';
-    } else {
-      strncpy(bestTrackName, trackName(refUpTrack), sizeof(bestTrackName));
-      bestTrackName[sizeof(bestTrackName) - 1] = '\0';
-    }
     refUpActive = false;
-    bestSavePending = true;            // persist it, off the critical path
-    Serial1.print(F("!REF,END,"));
-    Serial1.println(refBestCount);
-    Serial.print(F("reference lap uploaded: "));
-    Serial.print(bestLapMs / 1000.0f, 3);
-    Serial.print(F(" s, "));
-    Serial.print(refBestCount);
-    Serial.print(F(" points, for "));
-    Serial.print(bestTrackName[0] ? bestTrackName : "ANY venue");
-    if (hadMs != 0 && hadN != 0) {
-      Serial.print(F(" - replaces "));
-      Serial.print(hadMs / 1000.0f, 3);
-      Serial.print(F(" s for "));
-      Serial.print(hadTrk[0] ? hadTrk : "ANY venue");
+    // For a venue the car is not at: straight to that venue's file. The
+    // reference in use stays, and a card that will not take it is an error now,
+    // while the sender is listening.
+    if (refUpTrack != TRACK_NONE && trackId != TRACK_NONE && refUpTrack != trackId) {
+      if (!refUpWrite(trackSlot[refUpTrack].secBound)) {
+        Serial1.println(F("!ERR,REF END could not write the file"));
+        return;
+      }
+      refUpAwayMs = millis() | 1UL;
+    } else {
+      refFlush();                      // an earlier upload's save may still wait
+      refUpAwayMs = 0;
+      memcpy(refBest, refUpBuf, sizeof(refBest));
+      refBestCount = refUpCount;
+      bestLapMs = refUpLapMs;
+      refValid = true;
+      // By name: the slot number was good in REF BEGIN, but does not last.
+      strncpy(bestTrackName, refUpTrack == TRACK_NONE ? "" : trackName(refUpTrack),
+              sizeof(bestTrackName));
+      bestTrackName[sizeof(bestTrackName) - 1] = '\0';
+      bestSavePending = true;          // persist it, off the critical path
     }
-    Serial.println();
+    Serial1.print(F("!REF,END,"));
+    Serial1.println(refUpCount);
+    Serial.print(F("reference lap uploaded: "));
+    Serial.print(refUpLapMs / 1000.0f, 3);
+    Serial.print(F(" s, "));
+    Serial.print(refUpCount);
+    Serial.print(F(" points, for "));
+    Serial.println(refUpTrack == TRACK_NONE ? "ANY venue" : trackName(refUpTrack));
     return;
   }
 
@@ -7703,10 +7827,7 @@ static void logStop() {
     Serial.print(sdLogFileName);
     Serial.println(F(")"));
   }
-  if (bestSavePending) {          // otherwise written on the next tick
-    bestSavePending = false;
-    bestSave();
-  }
+  refFlush();                     // otherwise written on the next tick
   // The card may still be programming its last block (up to 250 ms by the spec).
   const uint32_t t0 = millis();
   while (SD.cardBusy() && millis() - t0 < 500) {}
@@ -8080,17 +8201,18 @@ void handleSketchCommand(const char* line) {
     const char* a = line + 5;
     while (*a == ' ') a++;
     if (strncasecmp(a, "AUTO", 4) == 0) {
+      refFlush();
       trackForced = false;
       trackId = TRACK_NONE;
       lapStateClear();
-      bestLapMs = 0;
-      refValid = false;
-      refBestCount = 0;
+      refDrop();                       // its file stays, for the next detection
+      refLoadPending = false;
     } else if (*a) {
       uint8_t n = (uint8_t)strtoul(a, nullptr, 10);
       if (n < trackSlots()) {
         trackId = n;
         trackForced = true;
+        refLoadPending = true;
         lapStartMs = millis();
         lapFromLine = false;
         lapStateClear();                // begun mid-lap: counted, never a best
@@ -8123,35 +8245,27 @@ void handleSketchCommand(const char* line) {
     return;
   }
   // "BEST LOCK" pins the current reference lap; "BEST AUTO" lets any faster
-  // lap take over. Both report the reference in use.
+  // lap take over. "BEST CLEAR" deletes it, for this venue only. All report the
+  // reference in use, and so does a bare "BEST".
   if (strncasecmp(line, "BEST", 4) == 0) {
     const char* a = line + 4;
     while (*a == ' ') a++;
     if (strncasecmp(a, "LOCK", 4) == 0) refLocked = true;
     else if (strncasecmp(a, "AUTO", 4) == 0) refLocked = false;
     else if (strncasecmp(a, "CLEAR", 5) == 0) {
-      bestLapMs = 0; refValid = false; refBestCount = 0; refLocked = false;
+      refClear();
+      refLocked = false;
+    } else if (*a >= '0' && *a <= '9') {
+      // "BEST <n>": what the card holds for one venue, whichever is in use.
+      refFlush();
+      const uint8_t n = (uint8_t)strtoul(a, nullptr, 10);
+      if (n >= trackSlots()) { Serial1.println(F("!ERR,no such track")); return; }
+      BestHeader h;
+      const bool have = refRead(trackName(n), &h, nullptr);
+      bestLine(have ? h.lapMs : 0, trackName(n), have ? h.count : 0);
+      return;
     }
-    // The car holds exactly ONE reference lap, tagged with the venue it
-    // belongs to, and compares against it only where that tag matches. Both
-    // facts were invisible from the ground station: it could see the time but
-    // not what the time was FOR. Appended, so an older parser reading field 1
-    // as the lap time is unaffected.
-    Serial1.print(F("!BEST,"));
-    Serial1.print(bestLapMs / 1000.0, 3);
-    Serial1.print(refLocked ? F(",locked") : F(",auto"));
-    Serial1.print(',');
-    if (bestLapMs == 0 || refBestCount == 0) {
-      Serial1.print(F("none"));
-    } else if (!bestTrackName[0]) {
-      Serial1.print(F("any"));          // used wherever the car happens to be
-    } else {
-      // The name the file itself carries, which may be a venue this card no
-      // longer has - report what is stored, not a lookup that would print "?".
-      Serial1.print(bestTrackName);
-    }
-    Serial1.print(',');
-    Serial1.println(refBestCount);
+    bestReport();
     return;
   }
   // "PIT <mph>" raises the pit board AND carries the lane limit, so the two
@@ -8353,7 +8467,7 @@ void setup() {
   // centreline. A heading more than 90 degrees out cannot detect a single lap
   // and says nothing about it, so this is the only place it can be caught.
   trackHeadingCheck();
-  bestLoad();
+  refBoot();
   fuseCalDefaults();
   {
     const uint8_t n = calLoad();
@@ -9019,22 +9133,8 @@ void loop() {
     fillService();                     // backfill byte budget (ASCII: one line)
     STALL_T("venue", venueService());  // the venue names, one line per 4 ticks
 
-    // Deferred best-lap write. One per tick at most, and never at the instant
-    // of the crossing that produced it.
-    if (bestSavePending) {
-      bestSavePending = false;
-      // Nothing to save yet is not a failure. SEC sets the sector boundaries
-      // and asks for a save, which is right once there is a reference to save
-      // them with - but setting sectors before uploading a lap would otherwise
-      // report "save FAILED" for doing exactly what it was told.
-      if (refBestCount == 0 || bestLapMs == 0) {
-        Serial.println(F("sectors noted; nothing to save until a reference "
-                         "lap exists"));
-      } else {
-        Serial.println(bestSave() ? F("best lap saved to " BEST_FILE)
-                                  : F("best lap save FAILED"));
-      }
-    }
+    // Reference lap to or from the card: never at the crossing that asked for it.
+    if (bestSavePending || refLoadPending) STALL_T("ref", refService());
 
 #if TLM_BINARY
     // Pack this frame's channels into raw integers in schema order, then let

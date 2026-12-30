@@ -457,7 +457,7 @@ converts to **metres** before sending, because the car knows its own lap length
 and a percentage would quietly mean something different if a centreline were
 ever re-fetched at a slightly different length.
 
-They live in `BEST.DAT` with the reference, so they belong to the track the same
+They live in the reference's file, so they belong to the track the same
 way it does and survive a power cycle with it. `BEST_MAGIC` went BL02 -> BL03
 for the struct change.
 
@@ -546,9 +546,10 @@ number is a delta.
 
 #### The best lap lives on the card, and can be uploaded
 
-`BEST.DAT` holds the reference profile, its lap time and the track it was set
-at. Written whenever the car sets a faster lap of its own - **immediately, and
-it overwrites** - and loaded at boot, so a red flag no longer costs the session's
+**Since 2026-12-29 each venue has its own** ("A reference lap for each venue",
+section 10.9): `/TRACKS/<NAME>.REF` holds the reference profile, its lap time and
+the track it was set at. Written whenever the car sets a faster lap of its own - **immediately, and
+it overwrites** - and loaded when the venue is detected, so a red flag no longer costs the session's
 reference. The write is deferred to the next telemetry tick rather than done
 inside `lapComplete()`: a 1.2 kB write is several milliseconds and would land
 exactly as the car crosses the line at speed.
@@ -1748,7 +1749,33 @@ excursion, where the curve interpolates across the gap and the raw binning
 cannot. Uploading the same lap both ways agrees to **0.13 s worst, 0.027 s mean**
 (`scratchpad/ref_upload_test.py`).
 
-#### One reference, for one venue
+#### A reference lap for each venue (2026-12-29)
+
+`/TRACKS/LAGSECCW.REF` sits beside `LAGSECCW.TRK`. The SD library only does 8.3
+names, so the extension is the whole difference. RAM still holds one: `refService()`
+loads the detected or forced venue's on the next telemetry tick, never at the
+crossing itself, because the card can hold up the loop for 0.1 s there.
+
+- A faster lap, or the first at a venue without one, is saved to that venue's file.
+  `BEST LOCK` protects a reference; it does not stop a venue getting its first.
+- An upload tagged for a venue the car is not at goes straight to that file. The one
+  in use stays, and so do the sectors: a `SEC` within 10 s of such an upload is
+  filed with it.
+- `REF CLEAR` and `BEST CLEAR` delete the file of the venue the car is at (or of
+  the one held, if at none). Before this, `BEST CLEAR` only emptied RAM.
+- `BEST <n>` reports what the card holds for slot n. `BEST` reports the one in use,
+  and the same line is sent when a venue's reference has been loaded.
+- The name inside must match the venue, so a file copied from the other direction is
+  refused. The points carry a CRC.
+- `/CONFIG/BEST.DAT` is only for an upload tagged "any venue", used where a venue
+  has none of its own. One from older firmware is copied to its venue's file at
+  boot unless that exists; the original stays until that venue is cleared.
+- A changed centreline or line does not invalidate its reference, as before. Clear
+  it by hand if the lap distance moved.
+
+What follows is how it was before, with one reference for the whole car.
+
+#### One reference, for one venue (superseded)
 
 The car has room for exactly one: `refBest[]` in RAM, `BEST.DAT` on the card,
 tagged `bestTrackId`, and it is applied only where that tag matches the detected
@@ -4156,7 +4183,7 @@ Reading that at a glance is not possible, and `DEL` on the wrong one of those
 three config files costs a calibration.
 
 ```
-/TRACKS/NAME.TRK      one venue a file
+/TRACKS/NAME.TRK      one venue a file (and NAME.REF since 2026-12-29)
 /CONFIG/CAL.TXT       fusion calibration
         TRACKS.TXT    venue table
         BEST.DAT      the one reference lap
