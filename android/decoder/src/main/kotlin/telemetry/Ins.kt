@@ -34,6 +34,9 @@ import kotlin.math.sqrt
  * driving, copies of the filter with one setting changed get the same fixes, and the
  * setting that foretells the next fix best is kept ([Tuning]).
  *
+ * A reading is taken as the mean over the time since the one before, which is what
+ * [SensorMeans] gives; a reading of the moment would put it half a step out.
+ *
  * A fix is applied at the time it was taken; the sensors since then are run again.
  * [out] gets a position every 50 ms, made for [LapEngine.fix]. Times are the
  * sensors' clock in ns. Not thread safe.

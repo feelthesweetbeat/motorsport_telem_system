@@ -10,6 +10,10 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-31
+
+App 0.31: the phone's accelerometer and gyro are read at 200 Hz and averaged to 100 by trapezoidal integration, against aliasing, for the filter, the calibration and the g-meter. On the Pixel's drive log it gives what the filter gives at the full 200 Hz, for half the work. Car replays: lap times within some ms of before. Not yet tried on a phone.
+
 ## 2026-12-30
 
 App 0.28: the phone's filter learns how good each phone's GPS and IMU are, and how late its fixes, and keeps it for the next drive. Replayed on five car drives altered to act as six kinds of phone, and on the Pixel log: better position between fixes, lap times much the same. Found and fixed: one spoiled GPS height could ruin the filter. Not yet tried on a phone.

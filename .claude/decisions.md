@@ -10,6 +10,17 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## The phone's IMU is read at 200 Hz and averaged to 100 by trapezoidal integration
+
+**2026-12-31 · Status: implemented on `dev/phoneSensors` (app 0.31); replayed, not yet driven**
+
+The project owner asked for low-delay anti-aliasing and trapezoidal integration. They are one thing here:
+the trapezoidal integral over 10 ms weighs three readings 1-2-1, which is zero at 100 Hz and adds no
+delay to velocity or position. A sharper low-pass was not used: it would delay the readings, and only
+what folds to near 0 Hz drifts the position. In the Pixel's log as much acceleration was above 50 Hz (0.64 m/s² rms) as below 10 (0.60);
+taking every other reading would have cost 3 cm per axis over a second, 18 at worst.
+Above 200 Hz needs another permission and was not tried.
+
 ## Laps on the phone are timed from the filter's position
 
 **2026-12-30 · Status: implemented on `dev/phoneSensors` (app 0.30); replayed, not yet driven**

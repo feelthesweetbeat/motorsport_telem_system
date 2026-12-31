@@ -243,6 +243,42 @@ private fun ins() {
     check("timer: a moved phone finds itself again", timer.live, false)
 }
 
+/** [SensorMeans]: vibration is kept out, the integral is right up to the stamp, whatever the phone's timing. */
+private fun means() {
+    /** Both sensors read [wave]; the accelerometer [late] ns after the gyro. Stamps and what came out. */
+    fun run(hz: Double, late: Long = 0, seconds: Double = 4.0, skip: (Double) -> Boolean = { false }, wave: (Double) -> Double): List<Triple<Long, Double, Double>> {
+        val got = ArrayList<Triple<Long, Double, Double>>()
+        val m = SensorMeans { ns, a, w -> got += Triple(ns, a[0], w[0]) }
+        val step = (1e9 / hz).toLong()
+        val all = (0L until (seconds * hz).toLong()).flatMap { listOf(Triple(it * step, 1, 'W'), Triple(it * step + late, 0, 'A')) }
+        for ((ns, _, k) in all.sortedWith(compareBy({ it.first }, { it.second }))) {
+            if (skip(ns / 1e9)) continue
+            val x = wave(ns / 1e9)
+            if (k == 'A') m.accel(ns, x, 0.0, 0.0) else m.gyro(ns, x, 0.0, 0.0)
+        }
+        return got
+    }
+    fun tone(f: Double) = { t: Double -> kotlin.math.sin(2 * kotlin.math.PI * f * t + 0.7) }
+    fun size(l: List<Triple<Long, Double, Double>>) = l.maxOf { maxOf(kotlin.math.abs(it.second), kotlin.math.abs(it.third)) }
+    println("    means: at 200 Hz lets through " + listOf(5, 10, 20, 50, 75, 90, 97).joinToString { f -> "%d Hz %.3f".format(f, size(run(200.0, wave = tone(f.toDouble())))) })
+    check("means: 90 Hz and up is a fortieth or less", listOf(90.0, 95.0, 99.0).all { size(run(200.0, wave = tone(it))) <= 0.025 }, true)
+    check("means: 10 Hz passes", size(run(200.0, wave = tone(10.0))) > 0.96, true)
+    check("means: about 100 a second from 100, 198.5, 200, 400 and 500 Hz",
+        listOf(100.0, 198.5, 200.0, 400.0, 500.0).map { hz -> run(hz) { 1.0 }.let { Math.round((it.size - 1) / ((it.last().first - it.first().first) / 1e9)) } }.all { it in 98..101 }, true)
+    // A ramp's mean over a stretch is its value half way: no delay, also when the sensors take turns.
+    for ((late, hz) in listOf(0L to 200.0, 1_700_000L to 200.0, 4_900_000L to 198.5, 3_000_000L to 100.0)) {
+        val l = run(hz, late) { 3 * it }
+        check("means: no delay, accelerometer $late ns later at $hz Hz", l.size > 380 && l.zipWithNext().all { (a, b) ->
+            val mid = 3 * (a.first + b.first) / 2e9
+            kotlin.math.abs(b.second - mid) < 1e-6 && kotlin.math.abs(b.third - mid) < 1e-6
+        }, true)
+    }
+    // Half a second missing is bridged; three seconds are not, and it goes on after them.
+    val short = run(200.0, skip = { it in 1.0..1.5 }) { 2.0 }; val long = run(200.0, seconds = 8.0, skip = { it in 1.0..4.0 }) { 2.0 }
+    check("means: after a gap", listOf(short, long).all { l -> l.all { kotlin.math.abs(it.second - 2) < 1e-9 && kotlin.math.abs(it.third - 2) < 1e-9 } } &&
+        long.last().first > 7_900_000_000 && long.zipWithNext { a, b -> b.first - a.first }.max() > 3_000_000_000, true)
+}
+
 /** A phone whose fixes are 0.2 s later than it says and whose sensors shake: [Ins] has to find that out. */
 private fun tuning() {
     val r = 1000 / kotlin.math.PI
@@ -363,6 +399,7 @@ private fun phoneCal() {
 }
 
 fun main() {
+    means()
     check("crc check value", crc16("123456789".toByteArray()), 0x29B1)
 
     Rig().feed(schemaText(), EXAMPLE).run {

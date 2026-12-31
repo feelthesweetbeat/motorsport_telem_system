@@ -21,6 +21,7 @@ import telemetry.GLimits
 import telemetry.GMeter
 import telemetry.PhoneCal
 import telemetry.PhoneMotion
+import telemetry.SensorMeans
 import kotlin.math.abs
 
 /** Every method is here because Android 10 and older has no defaults for them. */
@@ -59,24 +60,29 @@ class PhoneGMeter(private val context: Context) {
             val ns = if (abs(now - e.timestamp) < 1_000_000_000L) e.timestamp else now
             heardAt = now / 1_000_000
             val x = e.values[0].toDouble(); val y = e.values[1].toDouble(); val z = e.values[2].toDouble()
-            if (e.sensor.type != Sensor.TYPE_ACCELEROMETER) {
-                phoneCal.gyro(ns, x, y, z)
-                PhoneLaps.gyro(ns, x, y, z, phoneCal.rest)
-                return
-            }
-            phoneCal.accel(ns, x, y, z)
-            PhoneLaps.accel(ns, x, y, z)
-            if (ns - drawnNs in 0 until STEP_NS) return
-            drawnNs = ns
-            if (phoneCal.restarts != restarts) {        // measured while the phone was being moved
-                restarts = phoneCal.restarts
-                phoneLimits.clear()
-                PhoneLaps.forget()
-            }
-            val g = phoneCal.take()
-            meter.add(ns / 1_000_000, ns / 1_000_000, PhoneLaps.sessions, g?.first, g?.second, PhoneLaps.view.lap?.toDouble())
+            if (e.sensor.type == Sensor.TYPE_ACCELEROMETER) means.accel(ns, x, y, z) else means.gyro(ns, x, y, z)
         }
         override fun onAccuracyChanged(s: Sensor, accuracy: Int) {}
+    }
+
+    /** Everything here works on these, not on the readings themselves. */
+    private val means = SensorMeans { ns, a, w ->
+        phoneCal.accel(ns, a[0], a[1], a[2])
+        PhoneLaps.accel(ns, a[0], a[1], a[2])
+        phoneCal.gyro(ns, w[0], w[1], w[2])
+        PhoneLaps.gyro(ns, w[0], w[1], w[2], phoneCal.rest)
+        if (ns - drawnNs !in 0 until STEP_NS) draw(ns)
+    }
+
+    private fun draw(ns: Long) {
+        drawnNs = ns
+        if (phoneCal.restarts != restarts) {            // measured while the phone was being moved
+            restarts = phoneCal.restarts
+            phoneLimits.clear()
+            PhoneLaps.forget()
+        }
+        val g = phoneCal.take()
+        meter.add(ns / 1_000_000, ns / 1_000_000, PhoneLaps.sessions, g?.first, g?.second, PhoneLaps.view.lap?.toDouble())
     }
 
     private val fixListener = object : FixListener() {
@@ -131,7 +137,7 @@ class PhoneGMeter(private val context: Context) {
     }
 
     private companion object {
-        const val SAMPLE_US = 10_000                // 100 Hz, as the car's IMU
+        const val SAMPLE_US = 5_000                 // 200 Hz, the most without a permission; [SensorMeans] makes 100 of it
         const val STEP_NS = 95_000_000L             // 10 dots a second, as the car sends
     }
 }

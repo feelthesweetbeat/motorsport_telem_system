@@ -41,7 +41,21 @@ $\delta\psi, \delta\vartheta$ are the yaw and pitch of the car's forward directi
 
 ## 2. State transition
 
-At every gyro reading, $\Delta t$ after the last ($\circ$ is element by element):
+**First, against aliasing** (`SensorMeans.kt`): the sensors are read at 200 Hz and integrated by the
+trapezoidal rule over steps of 10 ms. The filter gets the integral over the step, i.e. the mean:
+
+$$\tilde a^b = \frac{1}{\Delta t}\sum_i \tfrac12 (a_{i-1} + a_i)(t_i - t_{i-1}) \qquad \mathrm{at\ 200\ Hz:}\ \ \tfrac14 (a_0 + 2a_1 + a_2)$$
+
+and $\tilde\omega$ likewise. The gain is $\cos^2(\pi f/200)$ at frequency $f$ in Hz:
+
+| 10 Hz | 20 Hz | 50 Hz | 75 Hz | 90 Hz | 100 Hz |
+|---|---|---|---|---|---|
+| 0.98 | 0.90 | 0.50 | 0.15 | 0.02 | 0 |
+
+What would fold to a steady push (near 100 Hz) is gone. Velocity and position get no delay, because the
+integral is complete up to its stamp. What the sensor itself folds down, from above 100 Hz, stays in.
+
+Then, every step $\Delta t$ ($\circ$ is element by element):
 
 $$a^b = (\tilde a^b - b_a)\circ(1 - s_a) \qquad \omega = (\tilde\omega - b_g)\circ(1 - s_g)$$
 

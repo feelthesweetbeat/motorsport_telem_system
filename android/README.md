@@ -46,6 +46,7 @@ not in the usual place).
 | `decoder/src/main/.../PhoneCal.kt` | the car's calibration for the phone's sensors; `PhoneGMeter.kt` in `app/` feeds it |
 | `decoder/src/main/.../LapEngine.kt` | the car's lap timing; `PhoneLaps.kt` in `app/` feeds it |
 | `decoder/src/main/.../Ins.kt` | position from the phone's IMU, corrected by its GPS (`estimator_phone.md`) |
+| `decoder/src/main/.../SensorMeans.kt` | the phone's IMU, 200 Hz averaged to 100 against aliasing |
 | `decoder/src/main/.../Tuning.kt` | how good this phone's GPS and IMU are, learned while driving and kept |
 | `decoder/src/main/.../PhoneTimer.kt` | laps from the car's position, else `Ins`, else `FixCurve` |
 | `decoder/src/main/.../FixCurve.kt` | the path between the fixes of the phone's slow GPS |
