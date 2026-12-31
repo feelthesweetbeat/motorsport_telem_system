@@ -31,7 +31,7 @@ to the phone's fixes only, neither was better throughout (`android/README.md`).
 The project owner: the app may run on many different Android phones, so IMU error terms and GPS
 performance numbers must be tuned actively. The numbers in the code are only the starting point.
 Copies of the filter with one setting changed compete on the same fixes, and the best predictor
-stays; the result is saved on that phone (`Tuning.kt`, `estimator.md` 6.3).
+stays; the result is saved on that phone (`Tuning.kt`, `estimator_phone.md`).
 
 Setting the noise from the size of the misses was rejected: it cannot tell a bad GPS from
 a bad IMU. The same rule applies to a further source such as the Venus through the ESP32: it
@@ -43,7 +43,7 @@ needs its own learned settings.
 
 The project owner asked for a real-time Kalman filter on the phone: position and velocity
 in ENU from the IMU alone, sensor bias, scale and misalignment estimated, GPS only correcting.
-It is the PC's 24-state filter's model (`fusion_full.py`) made to run live (`estimator.md` 6.3).
+It is the PC's 24-state filter's model (`fusion_full.py`) made to run live (`estimator_phone.md`).
 
 Laps are in two layers: shown at the line from the filter, then replaced within about a second
 by the curve through the fixes, which alone makes records and references. The curve is more exact
