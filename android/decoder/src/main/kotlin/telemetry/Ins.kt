@@ -9,8 +9,10 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -28,13 +30,19 @@ import kotlin.math.sqrt
  * Which way is north then follows from the first few seconds of speeding up, braking
  * and turning, by comparing the velocity changes of the sensors and the GPS.
  *
+ * Phones differ, so how much the GPS and the sensors are trusted is not fixed: while
+ * driving, copies of the filter with one setting changed get the same fixes, and the
+ * setting that foretells the next fix best is kept ([Tuning]).
+ *
  * A fix is applied at the time it was taken; the sensors since then are run again.
  * [out] gets a position every 50 ms, made for [LapEngine.fix]. Times are the
  * sensors' clock in ns. Not thread safe.
  */
-class Ins(private val out: (Long, Fix) -> Unit) {
+class Ins(val tuning: Tuning = Tuning(), private val out: (Long, Fix) -> Unit) {
     private class Imu(val t: Double, val f: DoubleArray, val w: DoubleArray)
-    private class GpsFix(val t: Double, val e: Double, val n: Double, val u: Double?, val v: Double, val course: Double?, val error: Double)
+    private class GpsFix(val t: Double, val e: Double, val n: Double, val u: Double?, val v: Double, val course: Double?,
+        /** How much worse than usual, from 1: position, speed, direction. */
+        val worse: DoubleArray)
 
     private class State(val p: DoubleArray, val v: DoubleArray, val c: DoubleArray) {
         fun copy() = State(p.copyOf(), v.copyOf(), c.copyOf())
@@ -50,7 +58,7 @@ class Ins(private val out: (Long, Fix) -> Unit) {
     private var fwd = DoubleArray(3); private var left = DoubleArray(3); private var up = DoubleArray(3)
     private var mounted = false
 
-    private val kept = ArrayDeque<Imu>()
+    private var kept = ArrayDeque<Imu>()         // a copy on trial reads the original's
     private val accSum = DoubleArray(3)
     private var accs = 0
     private var rest: PhoneCal.Rest? = null
@@ -65,8 +73,21 @@ class Ins(private val out: (Long, Fix) -> Unit) {
     private var mLat = 1.0; private var mLon = 1.0
     private var sent = -1e18
     private var refused = 0
+    private var trial = false                    // a copy: has no use for the present
+    private var badHeights = 0
+    private var outLag = tuning.lag
+
+    private class Trial(val knob: Tuning.Knob, val ins: Ins)
+    private var trials = emptyList<Trial>()
+    private var trialFrom = 0.0
+    private var trialFixes = 0
+    /** Log likelihood of the fixes since [trialFrom], and whether to add to it. */
+    private var score = 0.0
+    private var scoring = false
     /** Times it was lost and began again from a fix. */
     var reopened = 0; private set
+    /** Times its estimates of the sensors became impossible, and began again. */
+    var startedAgain = 0; private set
 
     enum class Phase { WAITING, LEVEL, RUNNING }
     /** LEVEL: up is known, north is not. */
@@ -100,7 +121,9 @@ class Ins(private val out: (Long, Fix) -> Unit) {
         if (t - at > ALONE_S) return                // until the next fix
         if (t >= sent + STEP_S || t < sent - 5) {
             sent = t
-            out(Math.round(t * 1000), Fix(lat0 + now.p[1] / mLat, lon0 + now.p[0] / mLon, hypot(now.v[0], now.v[1]) / 0.44704))
+            // On the GPS's clock, as the laps from the fixes are; never backwards.
+            outLag += (tuning.lag - outLag).coerceIn(-LAG_STEP_S, LAG_STEP_S)
+            out(Math.round((t + outLag) * 1000), Fix(lat0 + now.p[1] / mLat, lon0 + now.p[0] / mLon, hypot(now.v[0], now.v[1]) / 0.44704))
         }
     }
 
@@ -108,6 +131,7 @@ class Ins(private val out: (Long, Fix) -> Unit) {
         phase = Phase.WAITING
         kept.clear()
         lastFix = null; velAtFix = null
+        trials = emptyList()
     }
 
     /** [r] is [PhoneCal.rest]; anything new in it is used. */
@@ -115,7 +139,8 @@ class Ins(private val out: (Long, Fix) -> Unit) {
         if (r == null || r === rest) return
         rest = r
         if (phase == Phase.RUNNING) {
-            for (k in 0..2) measure(DoubleArray(N).also { it[GB + k] = 1.0; it[GS + k] = 0.0 }, r.gyro[k] - bias[3 + k], 0.0003)
+            for (k in 0..2) measure(DoubleArray(N).also { it[GB + k] = 1.0; it[GS + k] = 0.0 }, r.gyro[k] - bias[3 + k], r.gyroError)
+            trials = emptyList()
             return
         }
         bias.fill(0.0)
@@ -138,18 +163,90 @@ class Ins(private val out: (Long, Fix) -> Unit) {
         for (i in kept) if (i.t > nowT) { step(now, i, i.t - nowT, null); nowT = i.t }
     }
 
-    /** [course] in degrees, null if the phone gives none; [ns] is when the fix was taken. */
-    fun fix(ns: Long, lat: Double, lon: Double, altM: Double?, speedMps: Double?, course: Double?, accuracyM: Double?) {
-        val err = accuracyM ?: 5.0
-        if (speedMps == null || err > MAX_ERROR_M) return
+    /** [course] in degrees, null if the phone gives none; [ns] is when the fix was taken, as the phone has it. The errors are the phone's own claims. */
+    fun fix(ns: Long, lat: Double, lon: Double, altM: Double?, speedMps: Double?, course: Double?, accuracyM: Double?,
+            speedErrorMps: Double? = null, courseErrorDeg: Double? = null) {
+        if (speedMps == null || (accuracyM ?: 0.0) > MAX_ERROR_M) return
         if (lastFix == null && phase != Phase.RUNNING) {
             lat0 = lat; lon0 = lon; alt0 = altM ?: 0.0
             metresPerDegree(lat).let { mLat = it.first; mLon = it.second }
         }
-        val g = GpsFix(ns / 1e9, (lon - lon0) * mLon, (lat - lat0) * mLat, altM?.let { it - alt0 }, speedMps, course?.let { it * PI / 180 }, err)
-        if (phase == Phase.LEVEL) findNorth(g)
-        else if (phase == Phase.RUNNING) correct(g)
-        lastFix = g
+        // At a crawl the claims for speed and direction are another matter.
+        val worse = doubleArrayOf(tuning.worse(0, accuracyM), if (speedMps > SCORED_MPS) tuning.worse(1, speedErrorMps) else 1.0,
+            if (speedMps > SCORED_MPS) tuning.worse(2, courseErrorDeg) else 1.0)
+        val g = GpsFix(ns / 1e9, (lon - lon0) * mLon, (lat - lat0) * mLat, altM?.let { it - alt0 }, speedMps, course?.let { it * PI / 180 }, worse)
+        if (phase == Phase.LEVEL) findNorth(g.late(tuning.lag))
+        else if (phase == Phase.RUNNING) tune(g)
+        lastFix = g.late(tuning.lag)
+    }
+
+    private fun GpsFix.late(s: Double) = GpsFix(t - s, e, n, u, v, course, worse)
+
+    /** [correct], and the same for the copies on trial. At the end of a trial the best setting stays. */
+    private fun tune(g: GpsFix) {
+        val before = reopened
+        val gap = lastFix == null || g.t - tuning.lag - lastFix!!.t > ALONE_S
+        scoring = trials.isNotEmpty() && g.v > SCORED_MPS && g.t - trialFrom > SETTLE_S
+        correct(g.late(tuning.lag))
+        if (!plausible()) { startAgain(); return }
+        if (reopened != before || gap) { trials = emptyList(); return }
+        for (t in trials) t.ins.run { nowT = this@Ins.nowT; scoring = this@Ins.scoring; correct(g.late(tuning.lag)) }
+        if (scoring) trialFixes++
+        scoring = false
+        if (trials.isEmpty()) {
+            if (mounted && g.v > SCORED_MPS) begin(g.t)
+            return
+        }
+        if (trialFixes < TRIAL_FIXES || g.t - trialFrom < TRIAL_S) return
+        for ((knob, both) in trials.groupBy { it.knob }) {
+            val best = both.maxBy { it.ins.score }
+            val better = best.ins.score > score + BETTER
+            tuning.settle(knob, best.ins.tuning.takeIf { better })
+            if (better && knob == Tuning.Knob.GRADE) regrade(best.ins.gradeBy)
+        }
+        tuning.turn++
+        trials = emptyList()
+    }
+
+    /** No sensor is this far out: the filter has gone wrong, not the phone. */
+    private fun plausible() = (0..2).all { abs(bias[it]) < 1.5 && abs(bias[3 + it]) < 0.2 && abs(bias[6 + it]) < 0.15 && abs(bias[9 + it]) < 0.15 }
+
+    /** The sensors' errors from the last stop again; position, speed and attitude are kept, but less sure. */
+    private fun startAgain() {
+        startedAgain++
+        trials = emptyList()
+        bias.fill(0.0)
+        rest?.let { for (k in 0..2) bias[3 + k] = it.gyro[k] }
+        for (i in 0 until MT) {
+            val v = if (i < 9) max(pp[i][i], REOPEN[i] * REOPEN[i]) else START[i] * START[i]
+            for (j in 0 until N) { pp[i][j] = 0.0; pp[j][i] = 0.0 }
+            pp[i][i] = v
+        }
+        regrade(tuning.times(Tuning.Knob.GRADE))
+        catchUp()
+    }
+
+    private var gradeBy = 1.0
+
+    private fun begin(t: Double) {
+        trials = PAIRS[tuning.turn % PAIRS.size].flatMap { k -> listOf(-1, 1).mapNotNull { way -> tuning.moved(k, way)?.let { Trial(k, copy(it)) } } }
+        trialFrom = t; trialFixes = 0; score = 0.0
+    }
+
+    private fun copy(with: Tuning) = Ins(with) { _, _ -> }.also { c ->
+        c.s = s.copy(); c.now = c.s; c.at = at; c.nowT = nowT; c.kept = kept; c.trial = true
+        for (i in 0 until N) pp[i].copyInto(c.pp[i])
+        bias.copyInto(c.bias)
+        c.fwd = fwd.copyOf(); c.left = left.copyOf(); c.up = up.copyOf(); c.mounted = mounted
+        c.phase = phase
+        c.gradeBy = with.times(Tuning.Knob.GRADE) / tuning.times(Tuning.Knob.GRADE)
+        c.regrade(c.gradeBy)
+    }
+
+    /** The sensors' errors may be [by] times as large as thought. */
+    private fun regrade(by: Double) {
+        if (by == 1.0) return
+        for (i in GRADED) for (j in 0 until N) { pp[i][j] *= by; pp[j][i] *= by }
     }
 
     /** The state at a time not far back, by running the kept readings again from a state before it. */
@@ -216,12 +313,15 @@ class Ins(private val out: (Long, Fix) -> Unit) {
         s = State(doubleArrayOf(g.e, g.n, g.u ?: 0.0), doubleArrayOf(ve(g), vn(g), 0.0), r)
         at = g.t
         for (i in 0 until N) { pp[i].fill(0.0); pp[i][i] = START[i] * START[i] }
+        for (k in GB..GB + 2) pp[k][k] += rest!!.gyroError * rest!!.gyroError
+        regrade(tuning.times(Tuning.Knob.GRADE))
         phase = Phase.RUNNING
         catchUp()
     }
 
     /** Runs the readings after the last fix again. */
     private fun catchUp() {
+        if (trial) return
         now = s.copy()
         var t = at
         for (i in kept) if (i.t > at) { step(now, i, i.t - t, null); t = i.t }
@@ -243,27 +343,43 @@ class Ins(private val out: (Long, Fix) -> Unit) {
             t += dt; since += dt
             if (since >= NHC_S) { since = 0.0; noSlip(i) }
         }
+        // A scale is hard to see and would wander off in time; it is the sensor's own, so its range holds it.
+        val hold = sqrt(HOLD_S / max(0.05, g.t - at)) * tuning.times(Tuning.Knob.GRADE)
+        for (k in AS..GS + 2) measure(axis(k), -bias[k - AB], START[k] * hold)
         at = g.t
         val h = g.course
         val oe = g.e - s.p[0]; val on = g.n - s.p[1]
         val sp = hypot(s.v[0], s.v[1])
         miss = if (sp > 3) (oe * s.v[0] + on * s.v[1]) / sp to (on * s.v[0] - oe * s.v[1]) / sp else null
         // In metres: a limit in standard deviations trusts the GPS less the further out the filter is.
-        if (hypot(oe, on) > LOST_M) {
+        // So is a wild speed: one spoiled fix would otherwise bend everything.
+        val wild = g.v > 1 && h != null && hypot(g.v * sin(h) - s.v[0], g.v * cos(h) - s.v[1]) > LOST_MPS
+        if (wild || hypot(oe, on) > max(LOST_M, 4 * tuning.usualError)) {
+            if (scoring) score -= LOST_SCORE
             if (++refused >= REFUSALS) reopen(g) else catchUp()
             return
         }
         refused = 0
 
-        val pos = POS_M * max(1.0, g.error / GOOD_M).let { it * it }
-        measure(axis(0), oe, pos); measure(axis(1), g.n - s.p[1], pos)
-        if (g.u != null) measure(axis(2), g.u - s.p[2], ALT_M)
+        val pos = POS_M * tuning.times(Tuning.Knob.POS) * g.worse[0].pow(tuning.claim)
+        gps(axis(0), oe, pos); gps(axis(1), g.n - s.p[1], pos)
+        if (g.u != null) {
+            // A height can be spoiled on its own. If it stays there, it is the filter's that was wrong.
+            if (abs(g.u - s.p[2]) < LOST_ALT_M) { badHeights = 0; gps(axis(2), g.u - s.p[2], ALT_M * tuning.times(Tuning.Knob.ALT) * g.worse[0].pow(tuning.claim)) }
+            else if (++badHeights >= REFUSALS) {
+                badHeights = 0
+                s.p[2] = g.u
+                val v = pp[2][2]
+                for (j in 0 until N) { pp[2][j] = 0.0; pp[j][2] = 0.0 }
+                pp[2][2] = max(v, REOPEN[2] * REOPEN[2])
+            }
+        }
         if (h != null && g.v > 1) {
             // The speed and the direction are measured apart, and are not equally good.
             val a = DoubleArray(N).also { it[3] = sin(h); it[4] = cos(h) }
-            measure(a, g.v - s.v[0] * sin(h) - s.v[1] * cos(h), SPEED_MPS)
+            gps(a, g.v - s.v[0] * sin(h) - s.v[1] * cos(h), SPEED_MPS * tuning.times(Tuning.Knob.SPEED) * g.worse[1])
             val b = DoubleArray(N).also { it[3] = cos(h); it[4] = -sin(h) }
-            measure(b, -(s.v[0] * cos(h) - s.v[1] * sin(h)), max(0.1, COURSE_RAD * g.v))
+            gps(b, -(s.v[0] * cos(h) - s.v[1] * sin(h)), max(0.1, COURSE_RAD * g.v) * tuning.times(Tuning.Knob.COURSE) * g.worse[2])
             mount(g)
         } else if (g.v < 0.3) for (k in 3..5) measure(axis(k), -s.v[k - 3], 0.1)
         catchUp()
@@ -318,8 +434,14 @@ class Ins(private val out: (Long, Fix) -> Unit) {
 
     private fun axis(k: Int) = DoubleArray(N).also { it[k] = 1.0 }
 
-    /** One measurement: [h] times the errors should be [off], give or take [error]. */
-    private fun measure(h: DoubleArray, off: Double, error: Double) {
+    /** [measure], keeping count of how well it was foretold; a wild one counts for less. */
+    private fun gps(h: DoubleArray, off: Double, error: Double) {
+        val q = measure(h, off, error)
+        if (scoring) score -= ln(q) / 2 + 4.5 * ln(1 + off * off / (8 * q))
+    }
+
+    /** One measurement: [h] times the errors should be [off], give or take [error]. Returns the variance [off] was expected to have. */
+    private fun measure(h: DoubleArray, off: Double, error: Double): Double {
         val ph = DoubleArray(N) { i -> var x = 0.0; for (j in 0 until N) if (h[j] != 0.0) x += pp[i][j] * h[j]; x }
         var hph = 0.0
         for (j in 0 until N) hph += h[j] * ph[j]
@@ -335,6 +457,7 @@ class Ins(private val out: (Long, Fix) -> Unit) {
             left = unit(cross(up, fwd))
             up = cross(fwd, left)
         }
+        return q
     }
 
     /** One reading later. With [c], its uncertainty too. */
@@ -353,6 +476,11 @@ class Ins(private val out: (Long, Fix) -> Unit) {
         }
         turn(st.c, half)
     }
+
+    private val shake get() = square(Tuning.Knob.SHAKE)
+    private val turning get() = square(Tuning.Knob.TURN)
+    private val grade get() = square(Tuning.Knob.GRADE)
+    private fun square(k: Tuning.Knob) = tuning.times(k).let { it * it }
 
     private val f1 = Array(9) { DoubleArray(N) }
 
@@ -378,7 +506,16 @@ class Ins(private val out: (Long, Fix) -> Unit) {
             }
             for (i in 0..8) for (j in 0 until N) if (rows == 0) c[i][j] += f1[i][j] else c[j][i] += f1[i][j]
         }
-        for (i in 0 until N) c[i][i] += GROW[i] * GROW[i] * dt
+        for (i in 0 until N) c[i][i] += GROW[i] * GROW[i] * dt * when (i) {
+            in 0..5 -> shake
+            in 6..8 -> turning
+            in GRADED -> grade
+            else -> 1.0
+        }
+        if (dt > 0.08) for (k in 0..2) {
+            c[3 + k][3 + k] += (UNSEEN_ACCEL * dt).let { it * it }
+            c[6 + k][6 + k] += (UNSEEN_TURN * dt).let { it * it }
+        }
     }
 
     // ---- 3 x 3 matrices by rows; c turns the phone's axes to east-north-up ----
@@ -432,14 +569,32 @@ class Ins(private val out: (Long, Fix) -> Unit) {
         /** This long without a fix and it stops guessing. */
         private const val ALONE_S = 5.0
         private const val LOST_M = 25.0
+        private const val HOLD_S = 300.0
+        private const val LOST_MPS = 10.0
+        private const val LOST_ALT_M = 50.0
+        /** Without readings the car may do this, in m/s² and rad/s. */
+        private const val UNSEEN_ACCEL = 3.0
+        private const val UNSEEN_TURN = 0.2
         private const val REFUSALS = 3
         private val REOPEN = doubleArrayOf(3.0, 3.0, 5.0, 0.5, 0.5, 0.5, 0.03, 0.03, 0.1)
         private const val MAX_ERROR_M = 25.0
-        /** What a phone claims under an open sky. Its next fix is off by much the same, so that is not the noise. */
-        private const val GOOD_M = 6.0
+        /** A trial: this many fixes over at least this long, after a while for the copies to differ. */
+        private const val TRIAL_FIXES = 40
+        private const val TRIAL_S = 60.0
+        private const val SETTLE_S = 5.0
+        /** Slower than this a GPS holds its position still, which says nothing of its noise. */
+        private const val SCORED_MPS = 5.0
+        /** How much better a setting must do (log likelihood); less is chance. */
+        private const val BETTER = 3.0
+        private const val LOST_SCORE = 50.0
+        private const val LAG_STEP_S = 0.001
+        private val GRADED = AB..GS + 2
+        private val PAIRS = listOf(listOf(Tuning.Knob.LAG, Tuning.Knob.POS), listOf(Tuning.Knob.SPEED, Tuning.Knob.COURSE),
+            listOf(Tuning.Knob.SHAKE, Tuning.Knob.ALT), listOf(Tuning.Knob.GRADE, Tuning.Knob.TURN), listOf(Tuning.Knob.CLAIM))
         private const val NORTH_ENERGY = 20.0
         private const val FADE = 0.97
         private const val NHC_S = 0.2
+        // Where a new phone begins; Tuning takes it from there.
         var POS_M = 0.15; var ALT_M = 4.0; var SPEED_MPS = 0.2; var COURSE_RAD = 0.006
         var START = doubleArrayOf(2.0, 2.0, 5.0, 0.3, 0.3, 0.5, 0.03, 0.03, 0.1, 0.1, 0.1, 0.1, 0.001, 0.001, 0.001,
             0.003, 0.003, 0.003, 0.005, 0.005, 0.005, 0.1, 0.05)

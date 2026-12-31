@@ -34,8 +34,9 @@ The time is interpolated between the two fixes. Crossing backwards is nothing.
 A crossing is **clean** if the speed is at least 5 mph and the two fixes are at
 most 500 ms apart.
 
-The app fills in between the fixes of the phone's own 1 Hz GPS (`FixCurve.kt`) before these
-rules see them, up to 2.5 s apart, so there the 500 ms does not apply to the real fixes.
+On the phone's own sensors these rules get the position of its inertial filter (`Ins.kt`) every
+50 ms, not the 1 Hz GPS fixes. Until that filter runs they get a curve through the fixes
+(`FixCurve.kt`), up to 2.5 s apart. So there the 500 ms does not apply to the real fixes.
 
 ## 2. When a crossing counts a lap
 

@@ -157,6 +157,12 @@ class PhoneRecorder(context: Context, version: String, private val done: (String
         handler.post { write { lap(ns, l) } }
     }
 
+    /** What the filter has learned of this phone. */
+    fun tuning(text: String) {
+        val ns = SystemClock.elapsedRealtimeNanos()
+        handler.post { write { tuning(ns, text) } }
+    }
+
     private fun write(line: PhoneLog.() -> Unit) {
         val l = log ?: return
         if (!failed) guard { l.line() }

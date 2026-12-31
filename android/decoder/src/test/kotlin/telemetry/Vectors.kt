@@ -169,9 +169,12 @@ private fun ins() {
 
     val m = PhoneDrive()
     val cal = PhoneCal()
-    val early = ArrayList<Pair<Double, LapDone>>(); val exact = ArrayList<Pair<Double, LapDone>>()
-    var t = 0.0
-    val timer = PhoneTimer(listOf(track), onLap = { exact += t to it }, onEarly = { early += t to it })
+    val laps = ArrayList<Pair<Double, LapDone>>(); val byFixes = ArrayList<Pair<Double, LapDone>>()
+    var t = 0.0; var best = 0L
+    val timer = PhoneTimer(listOf(track), onRef = { best = it.lapMs }, onLap = { laps += t to it }, onCheck = { byFixes += t to it })
+    // The same drive without a gyro, and with one that stops half way.
+    val without = ArrayList<LapDone>(); val fixesOnly = PhoneTimer(listOf(track), onLap = { without += it })
+    val stopped = ArrayList<LapDone>(); val stops = PhoneTimer(listOf(track), onLap = { stopped += it })
     var worst = 0.0
     var s = 0.0; var v = 0.0
     val past = ArrayDeque<DoubleArray>()
@@ -202,6 +205,7 @@ private fun ins() {
         cal.accel(ns, fx[0], fx[1], fx[2]); cal.gyro(ns, wx[0], wx[1], wx[2])
         ins.rest(cal.rest); ins.accel(ns, fx[0], fx[1], fx[2]); ins.gyro(ns, wx[0], wx[1], wx[2])
         timer.accel(ns, fx[0], fx[1], fx[2]); timer.gyro(ns, wx[0], wx[1], wx[2], cal.rest)
+        if (t < 170) { stops.accel(ns, fx[0], fx[1], fx[2]); stops.gyro(ns, wx[0], wx[1], wx[2], cal.rest) }
         if (Math.round(t * 100) % 100 == 0L) past.addLast(doubleArrayOf(t, s, v))
         if (past.isNotEmpty() && t - past.first()[0] > 0.195) {
             val (at, sf, vf) = past.removeFirst()
@@ -209,29 +213,85 @@ private fun ins() {
             val course = Math.toDegrees(-sf / r).mod(360.0)
             cal.fix(Math.round(at * 1e9), vf)
             ins.fix(Math.round(at * 1e9), 36.58 + y / mLat, -121.75 + x / mLon, 100.0, vf, course.takeIf { vf > 1 }, 4.0)
-            timer.fix(Math.round(at * 1e9), 36.58 + y / mLat, -121.75 + x / mLon, 100.0, vf, course.takeIf { vf > 1 }, 4.0)
+            for (x3 in listOf(timer, fixesOnly, stops)) x3.fix(Math.round(at * 1e9), 36.58 + y / mLat, -121.75 + x / mLon, 100.0, vf, course.takeIf { vf > 1 }, 4.0)
         }
         if (shownAt == null && crossings.size == 3 && timer.view(ns / 1_000_000).lap == 2) shownAt = t
     }
     println("    ins: off by %.2f m at most, gyro bias off by %.5f rad/s".format(worst, (0..2).maxOf { kotlin.math.abs(ins.sensorErrors[3 + it] - gBias[it]) }) +
-        ", early laps off by ${early.zip(crossings.zipWithNext { a, b -> b - a }).map { (l, tr) -> Math.round(l.second.ms - tr * 1000) }} ms")
+        ", laps off by ${laps.zip(crossings.zipWithNext { a, b -> b - a }).map { (l, tr) -> Math.round(l.second.ms - tr * 1000) }} ms")
     check("ins: running, never lost", ins.phase to ins.reopened, Ins.Phase.RUNNING to 0)
     check("ins: within 1 m between fixes", worst < 1.0, true)
     // Always turning left at much the same rate, a scale error and a bias look alike.
     check("ins: gyro bias within 0.06 deg/s", (0..2).all { kotlin.math.abs(ins.sensorErrors[3 + it] - gBias[it]) < 0.001 }, true)
     val truth = crossings.zipWithNext { a, b -> (b - a) * 1000 }
-    check("timer: laps counted by both", early.size to exact.size, truth.size to truth.size)
-    check("timer: exact laps within 15 ms", exact.zip(truth).all { (l, tr) -> kotlin.math.abs(l.second.ms - tr) < 15 }, true)
-    check("timer: early laps within 40 ms", early.zip(truth).all { (l, tr) -> kotlin.math.abs(l.second.ms - tr) < 40 }, true)
-    check("timer: early at the line, exact within 1.3 s", early.zip(exact).zip(crossings.drop(1)).all { (l, c) -> l.first.first - c < 0.12 && l.second.first - c < 1.3 }, true)
+    fun off(l: List<LapDone>) = l.zip(truth).maxOf { (a, b) -> kotlin.math.abs(a.ms - b) }
+    check("timer: every lap counted, by the filter, the fixes, without a gyro and when it stops",
+        listOf(laps.size, byFixes.size, without.size, stopped.size), List(4) { truth.size })
+    check("timer: laps within 40 ms", off(laps.map { it.second }) < 40, true)
+    check("timer: laps by the fixes within 15 ms", off(byFixes.map { it.second }) < 15, true)
+    check("timer: a lap is there at the line, the one by the fixes within 1.3 s",
+        laps.zip(byFixes).zip(crossings.drop(1)).all { (l, c) -> l.first.first - c < 0.12 && l.second.first - c < 1.3 }, true)
     check("timer: the dash has the lap at once", shownAt!! - crossings[2] < 0.12, true)
     val e = timer.view(Math.round(t * 1000))
-    check("timer: the last lap shown is the exact one", e.lastLap, exact.last().second.ms / 1000.0)
+    check("timer: the filter's lap stays, and is the reference", listOf(e.lastLap, best), listOf(laps.last().second.ms / 1000.0, laps.filter { it.second.record }.minOf { it.second.ms }))
+    check("timer: without a gyro, the laps by the fixes", without.map { it.ms }, byFixes.map { it.second.ms })
+    check("timer: the gyro stops, the laps go on", off(stopped) < 40, true)
     // The car sends positions: they count, and the phone's do not show.
     timer.carFix(Math.round(t * 1000) + 10, Fix(36.58, -121.75, 50.0), null)
-    check("timer: the car's positions come first", timer.view(Math.round(t * 1000) + 10).lap, exact.size)
+    check("timer: the car's positions come first", timer.view(Math.round(t * 1000) + 10).lap, laps.size)
     timer.forget()
     check("timer: a moved phone finds itself again", timer.live, false)
+}
+
+/** A phone whose fixes are 0.2 s later than it says and whose sensors shake: [Ins] has to find that out. */
+private fun tuning() {
+    val r = 1000 / kotlin.math.PI
+    val (mLat, mLon) = metresPerDegree(36.58)
+    val dice = java.util.Random(1)
+    /** One drive; how far out the position was between fixes, on average, after the first two minutes. */
+    fun drive(tune: Tuning, minutes: Int, badHeight: Boolean = false): Pair<Ins, Double> {
+        val m = PhoneDrive(); val cal = PhoneCal()
+        var t = 0.0; var s = 0.0; var v = 0.0; var sum = 0.0; var n = 0
+        val places = ArrayDeque<DoubleArray>()
+        val ins = Ins(tune) { ms, f ->
+            // It speaks of the time [ms] on the GPS's clock, which is 0.2 s ahead.
+            val at = s + v * (ms / 1000.0 - 0.2 - t)
+            if (t > 120) { sum += Math.hypot((f.lat - 36.58) * mLat - r * kotlin.math.sin(at / r), (f.lon + 121.75) * mLon - r * kotlin.math.cos(at / r)); n++ }
+        }
+        while (t < minutes * 60) {
+            t += 0.01
+            val a = if (t < 8) 0.0 else if (v < 25 && t < 20) 3.0 else 2.5 * kotlin.math.cos(t / 3)
+            s += v * 0.01 + a * 0.00005; v += a * 0.01
+            // Where it was 0.2 s ago is what this phone's clock says of now.
+            places.addLast(doubleArrayOf(r * kotlin.math.cos(s / r), r * kotlin.math.sin(s / r), v, s))
+            if (places.size > 21) places.removeFirst()
+            val ns = Math.round(t * 1e9)
+            val shake = if (v > 0) 1.0 else 0.0
+            val f = DoubleArray(3) { a * m.fwd[it] + v * v / r * m.left[it] + 9.80 * m.up[it] + shake * dice.nextGaussian() }
+            val w = DoubleArray(3) { v / r * m.up[it] + 0.01 + 0.01 * shake * dice.nextGaussian() }
+            cal.accel(ns, f[0], f[1], f[2]); cal.gyro(ns, w[0], w[1], w[2])
+            ins.rest(cal.rest); ins.accel(ns, f[0], f[1], f[2]); ins.gyro(ns, w[0], w[1], w[2])
+            if (Math.round(t * 100) % 100 == 0L) {
+                val (x, y, vf, sf) = places.first()
+                val high = if (badHeight && Math.round(t) == 200L) 9720.0 else 100.0
+                ins.fix(ns, 36.58 + (y + 0.2 * dice.nextGaussian()) / mLat, -121.75 + (x + 0.2 * dice.nextGaussian()) / mLon, high, maxOf(0.0, vf + 0.05 * dice.nextGaussian()).takeIf { vf > 0 } ?: 0.0,
+                    Math.toDegrees(-sf / r).mod(360.0).takeIf { vf > 1 }, 4.0)
+            }
+        }
+        return ins to sum / n
+    }
+    val learned = Tuning()
+    val (ins, _) = drive(learned, 14)
+    check("tuning: finds the fixes 0.2 s late", learned.lag in 0.14..0.26, true)
+    check("tuning: never lost while learning", ins.reopened to ins.startedAgain, 0 to 0)
+    val kept = Tuning.parse(learned.text)
+    check("tuning: kept as text", kept.text, learned.text)
+    check("tuning: nonsense is a new phone", listOf(null, "", "2 1 1", learned.text + " 1", learned.text.replaceFirst("1 ", "NaN ")).map { Tuning.parse(it).trials }.toSet(), setOf(0))
+    val fresh = drive(Tuning(), 5).second; val again = drive(kept, 5).second
+    println("    tuning: lag %.2f s after ${learned.trials} trials; off by %.2f m on a phone not known, %.2f m on a known one".format(learned.lag, fresh, again))
+    check("tuning: the next drive begins better", again < fresh, true)
+    val spoiled = drive(Tuning(), 5, badHeight = true)
+    check("tuning: one spoiled height does no harm", listOf(spoiled.first.reopened, spoiled.first.startedAgain, if (spoiled.second < fresh * 1.2) 0 else 1), listOf(0, 0, 0))
 }
 
 /** A drive with the phone mounted any old way, parked on a slope, with one GPS fix a second. */
@@ -563,9 +623,10 @@ fun main() {
         log.satellites(7, 30, 12, 5)
         log.car(8, f(900, "a" to 1.0), s)
         log.car(9, f(1000, "a" to 1.0, "b" to -2.5), s)
+        log.tuning(10, "1 0 2")
         check("phone log: every kind of line", toString(), "A,5,0.5,-9.75,1.0\n" +
             "G,6,1000,36.58645680,-121.75664660,200.000,,40.250\nS,7,30,12,5\n" +
-            "H,8,uptimeMs,a,b\nC,8,900,1.0,\nC,9,1000,1.0,-2.5\n")
+            "H,8,uptimeMs,a,b\nC,8,900,1.0,\nC,9,1000,1.0,-2.5\nT,10,1,0,2\n")
     }
 
     AxisTrace(listOf(1.0, 2.0, 4.0)).run {
@@ -592,6 +653,7 @@ fun main() {
 
     phoneCal()
     ins()
+    tuning()
     val fromPhone = Dash.of(null, emptyMap(), true, phone = PhoneMotion(0, 0, listOf(GPoint(0.5, 0.0, 0.0)), GLimits().all))
     check("phone g-meter: shown without the car", listOf(fromPhone.g.size, fromPhone.calLeft, fromPhone.lap), listOf(1, 0, null))
     val waiting = Dash.of(sch, base, false, g = pts, phone = PhoneMotion(0, 40, pts, GLimits().all))

@@ -85,7 +85,8 @@ class PhoneGMeter(private val context: Context) {
             val speed = l.speed.toDouble().takeIf { l.hasSpeed() }
             phoneCal.fix(l.elapsedRealtimeNanos, speed)
             PhoneLaps.phoneFix(l.elapsedRealtimeNanos, l.latitude, l.longitude, l.altitude.takeIf { l.hasAltitude() }, speed,
-                l.bearing.toDouble().takeIf { l.hasBearing() }, l.accuracy.toDouble().takeIf { l.hasAccuracy() })
+                l.bearing.toDouble().takeIf { l.hasBearing() }, l.accuracy.toDouble().takeIf { l.hasAccuracy() },
+                l.speedAccuracyMetersPerSecond.toDouble().takeIf { l.hasSpeedAccuracy() }, l.bearingAccuracyDegrees.toDouble().takeIf { l.hasBearingAccuracy() })
         }
     }
 

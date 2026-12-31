@@ -50,6 +50,9 @@ class PhoneLog(private val out: Appendable) {
         out.append("L,$ns,${l.number},${l.ms},${l.sectors.joinToString(",")},${if (l.record) 1 else 0}\n")
     }
 
+    /** How much the phone's sensors are trusted ([Tuning.text]): at the start and each time that is looked at again. */
+    fun tuning(ns: Long, text: String) { out.append("T,$ns,${text.replace(' ', ',')}\n") }
+
     companion object {
         const val HEAD =
             "# A,ns,x,y,z                  accelerometer, m/s2, gravity included, phone axes\n" +
@@ -58,6 +61,7 @@ class PhoneLog(private val out: Appendable) {
             "# S,ns,seen,used,usedL5       satellites\n" +
             "# H,ns,uptimeMs,names         the car's channels\n" +
             "# C,ns,uptimeMs,values        a frame from the car; ns is when it arrived\n" +
-            "# L,ns,lap,ms,s1,s2,s3,record a lap timed by the phone, sectors in ms\n"
+            "# L,ns,lap,ms,s1,s2,s3,record a lap timed by the phone, sectors in ms\n" +
+            "# T,ns,1,turn,trials,levels(9),steps(9),usual(3)   what the filter has learned of this phone (Tuning.kt)\n"
     }
 }

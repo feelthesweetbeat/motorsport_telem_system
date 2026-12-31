@@ -76,7 +76,9 @@ class PhoneCal {
     private var sums = 0
 
     /** What [STILL_S] seconds parked have shown: the gyro's bias (rad/s) and the accelerometer's mean (m/s²), in the phone's axes. */
-    class Rest(val ns: Long, val gyro: DoubleArray, val accel: DoubleArray)
+    class Rest(val ns: Long, val gyro: DoubleArray, val accel: DoubleArray,
+        /** How far out [gyro] may be, from how much its two halves differ. */
+        val gyroError: Double = 0.0003)
 
     /** The latest; a new one every [STILL_S] while parked. */
     var rest: Rest? = null; private set
@@ -192,7 +194,7 @@ class PhoneCal {
         w1.copyInto(bias)
         val size = sqrt(dot(a, a))
         if (size < 0.5 * G0 || size > 1.5 * G0) return
-        rest = Rest(ns, bias.copyOf(), a.copyOf())
+        rest = Rest(ns, bias.copyOf(), a.copyOf(), max(0.0002, sqrt((0..2).sumOf { (w1[it] - half.first[it]).let { d -> d * d } } / 3)))
         for (i in 0..2) a[i] /= size
         val before = up
         if (before != null) {

@@ -4,6 +4,8 @@
 
 package org.tslmotorsport.btDash
 
+import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -16,6 +18,7 @@ import telemetry.LapView
 import telemetry.PhoneCal
 import telemetry.PhoneTimer
 import telemetry.RefLap
+import telemetry.Tuning
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -51,11 +54,15 @@ object PhoneLaps {
     @Volatile var log: List<String> = emptyList(); private set
     /** Told of every lap the phone counts, on the decoder's thread. */
     @Volatile var onLap: ((LapDone) -> Unit)? = null
+    /** Told what the filter has learned of this phone, as text, each time that is looked at again. */
+    @Volatile var onTuned: ((String) -> Unit)? = null
+    val tuning: String? @Synchronized get() = timer?.tuning?.text
     /** Told on the UI thread when a reference could not be saved. */
     var onSaveFailed: ((String) -> Unit)? = null
 
     /** Reads the folder and starts the timing again with what is in it; [done] runs on the UI thread. */
-    fun load(from: TrackFolder, done: () -> Unit) {
+    fun load(context: Context, from: TrackFolder, done: () -> Unit) {
+        val kept = context.applicationContext.getSharedPreferences("tuning", Context.MODE_PRIVATE)
         disk.execute {
             val t = from.load()
             synchronized(this) {
@@ -63,7 +70,10 @@ object PhoneLaps {
                 tracks = t
                 carSessions = null
                 carLap = null
-                timer = if (t.tracks.isEmpty()) null else PhoneTimer(t.tracks, t.refs, ::save, ::counted) { note("early", it.number, it.ms / 1000.0) }
+                timer = if (t.tracks.isEmpty()) null else PhoneTimer(t.tracks, t.refs, ::save, ::counted, { note("fixes", it.number, it.ms / 1000.0) },
+                    // The phone's name too: a backup put on another phone must not bring these along.
+                    timer?.tuning ?: Tuning.parse(kept.getString(PHONE, null)),
+                    { it.text.let { text -> kept.edit().putString(PHONE, text).apply(); onTuned?.invoke(text) } })
             }
             main.post(done)
         }
@@ -96,8 +106,9 @@ object PhoneLaps {
 
     /** A fix from the phone's GPS; [ns] is when it was taken, on [SystemClock.elapsedRealtimeNanos], as for the sensors. */
     @Synchronized
-    fun phoneFix(ns: Long, lat: Double, lon: Double, altM: Double?, speedMps: Double?, course: Double?, accuracyM: Double?) {
-        timer?.fix(ns, lat, lon, altM, speedMps, course, accuracyM)
+    fun phoneFix(ns: Long, lat: Double, lon: Double, altM: Double?, speedMps: Double?, course: Double?, accuracyM: Double?,
+                 speedErrorMps: Double?, courseErrorDeg: Double?) {
+        timer?.fix(ns, lat, lon, altM, speedMps, course, accuracyM, speedErrorMps, courseErrorDeg)
     }
 
     @Synchronized
@@ -137,5 +148,6 @@ object PhoneLaps {
         timer?.carFix(f.uptimeMs + clock, gps, at("fusedLat", "fusedLon", "fusedSpeed"))
     }
 
+    private val PHONE = "${Build.MANUFACTURER} ${Build.MODEL}"
     private const val CLOCK_OFF_MS = 3000L
 }

@@ -14,6 +14,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -52,7 +53,8 @@ class MainActivity : Activity() {
     private lateinit var sensors: SensorView
     private lateinit var details: LinearLayout
     private lateinit var home: LinearLayout
-    private lateinit var homeStatus: TextView
+    private lateinit var carStatus: TextView
+    private lateinit var phoneStatus: TextView
     private lateinit var disconnect: Button
     private lateinit var newSession: Button
     private lateinit var logging: Button
@@ -111,11 +113,11 @@ class MainActivity : Activity() {
                 addView(it, LinearLayout.LayoutParams(0, height, 1f).apply { setMargins(dp(6), dp(6), dp(6), dp(6)) })
             }
         }
-        homeStatus = TextView(this).apply { textSize = 18f; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(12)) }
+        fun state() = TextView(this).apply { textSize = 14f; gravity = Gravity.CENTER; setLines(2) }
+        carStatus = state(); phoneStatus = state()
         disconnect = button(R.string.disconnect, 14f) { disconnectByHand() }
         newSession = button(R.string.new_session, 14f) {
-            if (carThere()) confirm(R.string.new_session, R.string.new_session_ask) { command(Command.NEW) }
-            else confirm(R.string.new_session, R.string.new_session_ask_phone) { PhoneLaps.newSession(); tell(R.string.new_session_done) }
+            confirm(R.string.new_session, R.string.new_session_ask) { command(Command.NEW) }
         }
         logging = button(R.string.stop_logging, 14f) {
             if (session?.latest?.car?.logging == true) confirm(R.string.stop_logging, R.string.stop_logging_ask) { command(Command.STOP) }
@@ -131,27 +133,49 @@ class MainActivity : Activity() {
         }
         PhoneLaps.onSaveFailed = { Toast.makeText(this, getString(R.string.ref_not_saved, it), Toast.LENGTH_LONG).show() }
         PhoneLaps.onLap = { recorder?.lap(it) }
+        PhoneLaps.onTuned = { recorder?.tuning(it) }
         if (PhoneLaps.tracks == null) loadTracks {}
         phoneLogText = TextView(this).apply { setText(R.string.phone_log_hint); textSize = 12f; alpha = 0.7f; maxLines = 2 }
-        home = LinearLayout(this).apply {
+        /** One side of the start screen: a heading, how it is doing, then its buttons. */
+        fun side(title: Int, state: TextView, vararg parts: View) = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            addView(TextView(context).apply { setText(R.string.app_name); textSize = 28f; gravity = Gravity.CENTER })
-            addView(TextView(context).apply {
-                text = getString(R.string.version, version); textSize = 12f; alpha = 0.6f; gravity = Gravity.CENTER
-            })
-            addView(homeStatus)
-            addView(row(dp(90), button(R.string.device, 24f) { askThenListDevices() },
-                button(R.string.demo, 24f) { begin(DemoSession()); open(dash) },
-                button(R.string.dash, 24f) { resumeLastDevice(); open(dash); startPhoneLog() }))
-            addView(row(dp(52), newSession, logging, button(R.string.tracks, 14f) { showTracks() }, button(R.string.details, 14f) { resumeLastDevice(); open(details) }, disconnect))
-            addView(LinearLayout(context).apply {
+            background = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(10).toFloat() }
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            addView(TextView(context).apply { setText(title); textSize = 18f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER })
+            addView(state)
+            parts.forEach { addView(it) }
+        }
+        val car = side(R.string.car, carStatus,
+            row(dp(48), button(R.string.device, 14f) { askThenListDevices() }, disconnect),
+            row(dp(48), newSession, logging))
+        val phone = side(R.string.phone, phoneStatus,
+            row(dp(48), button(R.string.tracks, 14f) { showTracks() },
+                button(R.string.recalibrate, 14f) { confirm(R.string.recalibrate, R.string.recalibrate_ask) { phoneG.forget() } },
+                button(R.string.new_session, 14f) {
+                    confirm(R.string.new_session, R.string.new_session_ask_phone) { PhoneLaps.newSession(); tell(R.string.new_session_done) }
+                }),
+            LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(8), 0, dp(8), 0)
-                addView(phoneLog, LinearLayout.LayoutParams(wrap, dp(44)).apply { rightMargin = dp(24) })
+                addView(phoneLog, LinearLayout.LayoutParams(wrap, dp(60)).apply { rightMargin = dp(12) })
                 addView(phoneLogText, LinearLayout.LayoutParams(0, wrap, 1f))
-                addView(button(R.string.recalibrate, 14f) { confirm(R.string.recalibrate, R.string.recalibrate_ask) { phoneG.forget() } })
             })
+        val start = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(context).apply {
+                text = getString(R.string.title, getString(R.string.app_name), version); textSize = 20f; gravity = Gravity.CENTER
+            })
+            addView(row(dp(68), button(R.string.dash, 24f) { resumeLastDevice(); open(dash); startPhoneLog() },
+                button(R.string.details, 20f) { resumeLastDevice(); open(details) },
+                button(R.string.demo, 20f) { begin(DemoSession()); open(dash) }))
+            addView(LinearLayout(context).apply {
+                for (v in listOf(car, phone)) addView(v, LinearLayout.LayoutParams(0, match, 1f).apply { setMargins(dp(6), dp(4), dp(6), 0) })
+            })
+        }
+        home = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            // Scrolls only on a screen too low for it.
+            addView(ScrollView(context).apply { addView(start) }, LinearLayout.LayoutParams(match, wrap))
         }
         val left = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -312,7 +336,7 @@ class MainActivity : Activity() {
     private fun startPhoneLog() {
         if (!phoneLog.isChecked || recorder != null || session is DemoSession || !mayLocate()) return
         if (!PhoneRecorder.gpsOn(this)) tell(R.string.phone_log_gps_off)
-        recorder = PhoneRecorder(this, version) { phoneLogText.text = it }
+        recorder = PhoneRecorder(this, version) { phoneLogText.text = it }.also { r -> PhoneLaps.tuning?.let(r::tuning) }
         keepAwake()
     }
 
@@ -329,8 +353,6 @@ class MainActivity : Activity() {
 
     /** The car's own while it sends anything. The demo shows its own. */
     private fun phoneShown() = stale && session !is DemoSession
-
-    private fun carThere() = !stale && session?.latest?.car != null
 
     private fun stopPhoneLog() {
         recorder?.stop()
@@ -357,7 +379,7 @@ class MainActivity : Activity() {
 
     private fun loadTracks(done: () -> Unit) {
         val folder = prefs().getString(TRACK_FOLDER, null) ?: return
-        PhoneLaps.load(TrackFolder(this, Uri.parse(folder)), done)
+        PhoneLaps.load(this, TrackFolder(this, Uri.parse(folder)), done)
     }
 
     private fun showTracks() {
@@ -406,20 +428,29 @@ class MainActivity : Activity() {
         val d = Dash.of(s?.schema, values, stale, s?.track, s?.sectors, s?.g ?: emptyList(), s?.gLimits ?: emptyList(),
             if (phoneShown()) phoneG.view() else null,
             if (lapsShown()) PhoneLaps.view else null)
+        val link = status.text.toString()
         d.track?.let { status.append("  \u00B7  $it") }
-        if (lapsShown()) status.append("  \u00B7  " + getString(if (PhoneLaps.tracks?.tracks.isNullOrEmpty()) R.string.phone_laps_no_tracks else if (PhoneLaps.live) R.string.phone_laps_live else R.string.phone_laps_on))
-        if (phoneShown()) status.append("  \u00B7  " + getString(if (phoneG.hasGps) R.string.phone_g_on else R.string.phone_g_no_gps))
+        val phone = ArrayList<String>()
+        if (lapsShown()) phone += getString(if (PhoneLaps.tracks?.tracks.isNullOrEmpty()) R.string.phone_laps_no_tracks else if (PhoneLaps.live) R.string.phone_laps_live else R.string.phone_laps_on)
+        if (phoneShown()) phone += getString(if (phoneG.hasGps) R.string.phone_g_on else R.string.phone_g_no_gps)
         recorder?.let {
-            status.append("  \u00B7  " + getString(when {
+            phone += getString(when {
                 it.failed -> R.string.phone_log_failed_short
                 it.hasGps -> R.string.phone_log_on
                 else -> R.string.phone_log_no_gps
-            }))
+            })
         }
+        phone.forEach { status.append("  \u00B7  $it") }
         val car = s?.car.takeIf { !stale }
-        homeStatus.text = "${status.text}\n${carText(s, car)}"
+        // The track with whichever of the two is timing the laps.
+        carStatus.text = listOfNotNull(link, d.track.takeIf { !lapsShown() }).joinToString("  \u00B7  ") + "\n" + carText(s, car)
+        phoneStatus.text = when {
+            session is DemoSession -> ""
+            phone.isEmpty() -> getString(R.string.phone_standby)
+            else -> (phone + listOfNotNull(d.track.takeIf { lapsShown() })).joinToString("  \u00B7  ")
+        }
         disconnect.isEnabled = session != null
-        newSession.isEnabled = asked == null && session !is DemoSession
+        newSession.isEnabled = car != null && asked == null
         logging.isEnabled = car != null && asked == null
         logging.setText(if (car != null && !car.logging) R.string.start_logging else R.string.stop_logging)
         dash.show(d, status.text.toString(), !stale, blinkOn)
@@ -596,6 +627,7 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private companion object {
+        private val PANEL = Color.rgb(28, 28, 32)
         const val REFRESH_MS = 100L
         const val ANSWER_MS = 10_000L           // opening a log can hold the car up for seconds
         const val LAST_DEVICE = "lastDevice"

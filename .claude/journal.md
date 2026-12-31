@@ -10,6 +10,14 @@ the day's main result, not complete logs.
 
 ---
 
+## 2026-12-30
+
+App 0.28: the phone's filter learns how good each phone's GPS and IMU are, and how late its fixes, and keeps it for the next drive. Replayed on five car drives altered to act as six kinds of phone, and on the Pixel log: better position between fixes, lap times much the same. Found and fixed: one spoiled GPS height could ruin the filter. Not yet tried on a phone.
+
+App 0.29: start screen split into a car panel and a phone panel.
+
+App 0.30: laps are timed from the filter's position.
+
 ## 2026-12-29
 
 App 0.24: new driving screen with a g-meter and grip curve; flags blink. On `dev/phoneSensors`: phone GPS and IMU log, and a g-meter from them. First phone log: GPS 1 Hz.

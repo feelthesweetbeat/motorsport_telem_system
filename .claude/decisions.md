@@ -10,9 +10,36 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## Laps on the phone are timed from the filter's position
+
+**2026-12-30 · Status: implemented on `dev/phoneSensors` (app 0.30); replayed, not yet driven**
+
+The project owner: the filtered position is to be used for lap timing. A lap is now final as the
+car crosses the line, and makes records and references; nothing replaces it a second later.
+The curve through the GPS fixes stays underneath, for when the filter is not running, and
+is timed beside it to compare (Details).
+
+In replays at racing speed the laps agree with the car's 20 Hz GPS within 2 ms typically and 13 at
+most, against 1 and 4 by the fixes; less well when the line is crossed slowly. That is agreement, not
+accuracy: the phone's fixes were taken from the same GPS, which favours the fixes. With noise added
+to the phone's fixes only, neither was better throughout (`android/README.md`).
+
+## The phone's filter learns each phone's sensors; nothing about them is hardcoded
+
+**2026-12-30 · Status: implemented on `dev/phoneSensors` (app 0.28); replayed, not yet driven**
+
+The project owner: the app may run on many different Android phones, so IMU error terms and GPS
+performance numbers must be tuned actively. The numbers in the code are only the starting point.
+Copies of the filter with one setting changed compete on the same fixes, and the best predictor
+stays; the result is saved on that phone (`Tuning.kt`, `estimator.md` 6.3).
+
+Setting the noise from the size of the misses was rejected: it cannot tell a bad GPS from
+a bad IMU. The same rule applies to a further source such as the Venus through the ESP32: it
+needs its own learned settings.
+
 ## The phone runs a full inertial filter; laps show early from it and count from the fixes
 
-**2026-12-29 · Status: implemented on `dev/phoneSensors` (app 0.27); replayed, not yet driven**
+**2026-12-29 · Status: the filter stands; the two layers of laps are superseded by "Laps on the phone are timed from the filter's position" (2026-12-30)**
 
 The project owner asked for a real-time Kalman filter on the phone: position and velocity
 in ENU from the IMU alone, sensor bias, scale and misalignment estimated, GPS only correcting.

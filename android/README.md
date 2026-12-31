@@ -46,7 +46,8 @@ not in the usual place).
 | `decoder/src/main/.../PhoneCal.kt` | the car's calibration for the phone's sensors; `PhoneGMeter.kt` in `app/` feeds it |
 | `decoder/src/main/.../LapEngine.kt` | the car's lap timing; `PhoneLaps.kt` in `app/` feeds it |
 | `decoder/src/main/.../Ins.kt` | position from the phone's IMU, corrected by its GPS (`estimator.md` 6.3) |
-| `decoder/src/main/.../PhoneTimer.kt` | laps shown early from `Ins`, then exactly from `FixCurve` |
+| `decoder/src/main/.../Tuning.kt` | how good this phone's GPS and IMU are, learned while driving and kept |
+| `decoder/src/main/.../PhoneTimer.kt` | laps from the car's position, else `Ins`, else `FixCurve` |
 | `decoder/src/main/.../FixCurve.kt` | the path between the fixes of the phone's slow GPS |
 | `decoder/src/main/.../TrackFile.kt`, `RefLap.kt` | the car's track files and the reference laps; `TrackFolder.kt` in `app/` reads and saves them |
 | `decoder/src/main/.../PhoneLog.kt` | the phone log's lines; `PhoneRecorder.kt` in `app/` feeds it |
@@ -70,14 +71,20 @@ dropout and when it is reopened; **Disconnect** ends that. The screen stays on
 while there is a source. **Back** returns to the start screen: the car stays
 connected, the demo ends.
 
-The start screen also controls the car (needs firmware from 2026-12-25). Under the
+The start screen has **Dash**, **Details** and **Demo** on top, and under them one panel for the
+car and one for the phone, each with its own status.
+
+*Car* (needs firmware from 2026-12-25): **Device**, **Disconnect** and the buttons below. Under the
 link status it shows whether the car is logging, and to which file. New session and
 Stop ask first; all report done only once the car confirms:
 
 | Button | Does |
 |---|---|
-| New session | without the car: clears the phone's session. With it: a new log file; clears the session's best lap, best sectors and optimal. Also starts logging if it was stopped. Use it parked: the car stops recording for a few seconds |
+| New session | a new log file; clears the session's best lap, best sectors and optimal. Also starts logging if it was stopped. Use it parked: the car stops recording for a few seconds |
 | Stop logging / Start logging | stop closes the log, so the power can be cut without damaging it, and everything else keeps running; start opens a new file and keeps the session's bests |
+
+*Phone*: **Tracks**, **Recalibrate**, the phone log's switch, and a **New session** that clears only the
+phone's laps and grip curve. The car's New session clears the phone's too.
 
 **Tracks** picks the folder on the phone that holds the track files: copy `TRACKS` from
 the car's SD card, or the files `gui/export_trk.py` writes, into a folder on the phone and
@@ -107,21 +114,42 @@ phone's. It needs the precise Location permission, asked for when the dash first
 - The first clean lap at a track without a reference becomes it, then any faster one. Sending
   one from the pit goes to the car only, so far.
 - A phone's GPS gives one fix a second. In between, the phone's accelerometer and gyro carry the
-  position on (`Ins.kt`), so the lap and the delta show as the car crosses the line. This
-  needs 5 s parked, then a few seconds of speeding up and turning; the status line then says
+  position on (`Ins.kt`), and laps are timed from that filter's position: the lap is final as the
+  car crosses the line, and counts for the records and the reference. This needs 5 s parked, then a few seconds of speeding up and turning; the status line then says
   **PHONE LAPS, LIVE**.
-- Within about a second the lap is replaced by the exact one (`FixCurve.kt`), drawn through the
-  fixes on both sides of the line. Only that one counts, for the records and the reference
-  too. Without the calibration, laps show by this alone.
-- **Details** lists the phone's laps and the car's to the thousandth; the phone log has them too.
+- How far to trust the GPS and the sensors, and how late the fixes are, is learned on each phone
+  while driving above 11 mph and kept for the next drive (`Tuning.kt`). Allow 15 to 20 minutes of driving on a new phone.
+  The phone log's `T` lines show it. Checked on 2026-12-30 on the PC only, with five
+  car drives altered to act as six kinds of phone: on the next drive the position between fixes was
+  off by 0.30 m typically, against 0.48 m with fixed settings; with a poor GPS (2 m of wander) by
+  2.6 m against 2.7. Lap times changed little. Never lost.
+- Until the calibration is done, or if the gyro stops, laps come from a curve through the fixes
+  on both sides of the line (`FixCurve.kt`), up to a second late.
+- **Details** lists the phone's laps, the car's, and those from the phone's GPS alone (*fixes*, only
+  to compare) to the thousandth; the phone log has the phone's laps.
 - Checked on 2026-12-29 on the PC. With the same fixes as the car's own code, 39 logs: all 271
   laps and their sectors agreed to the millisecond. With 10 fixes a second, as the car sends:
   3 ms off typically, 31 ms at most (55 laps). With one fix a second, from five drives,
-  against 20 a second: the exact laps were 4 ms off typically and 101 ms at most (84 laps). As
-  first shown, laps at Chuckwalla were 6 ms off typically and 265 at most; at the testbed, where
-  the line is crossed at 1 to 17 mph, 105 and 360. Those drives used the car's sensors. The
-  phone's own have not timed a lap yet, but on its one log the position a second after a fix was
-  0.2 m off along the way typically, 0.8 m for 95 %.
+  against 20 a second, checked again on 2026-12-30 (33 laps, each with three
+  choices of which fixes the phone gets; none missed). This is **agreement with the car's 20 Hz
+  GPS, not the error of the lap time**: the phone was given one in 20 of the same fixes, so their
+  errors cancel, and the fixes alone look better than they are. Typically and at most:
+
+  | Laps | Filter (used) | Fixes alone |
+  |---|---|---|
+  | Chuckwalla, line crossed above 80 mph at both ends | 2 ms, 13 ms | 1 ms, 4 ms |
+  | Chuckwalla, one end at 13 to 21 mph | 27 ms, 211 ms | 7 ms, 23 ms |
+  | Chuckwalla, first lap of a drive | 3 ms, 60 ms | 2 ms, 24 ms |
+  | Testbed, 1 to 17 mph | 96 ms, 920 ms | 32 ms, 704 ms |
+
+  A metre is 25 ms at 90 mph and 170 ms at 13 mph. The GPS's own error comes on top, at both
+  crossings: at 90 mph about 4 ms a lap from the Venus's 0.12 m scatter, and about 35 ms if it
+  drifts by 1 m (an example; the drift is not measured). With noise added to the phone's fixes
+  only, Chuckwalla laps were typically 35 to 67 ms off by the filter and 49 to 97 by the
+  fixes; neither was better throughout. The real error needs an independent clock, such as a
+  track's transponder times.
+- Those drives used the car's sensors. The phone's own have not timed a lap yet, but on its one
+  log the position a second after a fix was 0.2 m from the next fix along the way typically, 0.8 m for 95 %.
 
 *The g-meter on the phone* needs its own calibration:
 

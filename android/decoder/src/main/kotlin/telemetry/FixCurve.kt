@@ -13,9 +13,9 @@ import kotlin.math.sin
  * Fills in between the fixes of a slow GPS (a phone gives one a second): the
  * smooth path that has the position, speed and direction of both, as a point
  * every [STEP_MS] for [LapEngine.fix]. Nothing is known until the second fix, so
- * a lap shows up to a second late; its time is exact.
+ * a lap shows up to a second late.
  *
- * [Ins] shows it at once; [PhoneTimer] puts the two together.
+ * [PhoneTimer] uses it while [Ins] is not running.
  */
 class FixCurve(private val out: (Long, Fix) -> Unit) {
     private class At(val ms: Long, val lat: Double, val lon: Double, val v: Double, val course: Double?)
