@@ -11,13 +11,13 @@ Frames: $n$ is east-north-up, $b$ is the phone's own axes. A tilde marks a raw r
 
 **Nominal state**, carried with the full nonlinear equations: position $p$, velocity $v$ (both in $n$),
 attitude $C$ (turns $b$ into $n$), biases $b_a, b_g$, scale errors $s_a, s_g$, and the car's
-forward, left and up directions in the phone's axes, $\hat f, \hat l, \hat u$.
+forward, left and up directions in the phone's axes, $\hat x_c, \hat y_c, \hat z_c$.
 
 **Error state**, what the filter estimates (23):
 
 $$\delta x = [\ \delta p\ \ \delta v\ \ \delta\theta\ \ \delta b_a\ \ \delta b_g\ \ \delta s_a\ \ \delta s_g\ \ \delta\psi\ \ \delta\vartheta\ ]^T$$
 
-It is truth less nominal. $\delta\theta$ is about east, north and up: $C_{true} = \mathrm{Exp}(\delta\theta)\,C$.
+It is truth less nominal. $\delta\theta$ is about east, north and up: $C_{true} = \mathrm{Exp}(\delta\theta)\thinspace C$.
 $\delta\psi, \delta\vartheta$ are the yaw and pitch of the car's forward direction in the phone.
 
 **Starting values.** $P_0$ is diagonal. "Start" is one standard deviation, "growth" is $q$ in section 3.
@@ -43,11 +43,15 @@ $\delta\psi, \delta\vartheta$ are the yaw and pitch of the car's forward directi
 
 At every gyro reading, $\Delta t$ after the last ($\circ$ is element by element):
 
-$$f = (\tilde f - b_a)\circ(1 - s_a) \qquad \omega = (\tilde\omega - b_g)\circ(1 - s_g)$$
+$$a^b = (\tilde a^b - b_a)\circ(1 - s_a) \qquad \omega = (\tilde\omega - b_g)\circ(1 - s_g)$$
 
-$$C_{1/2} = C_k\,\mathrm{Exp}(\tfrac12\omega\Delta t) \qquad a = C_{1/2} f - [0\ \ 0\ \ g]^T, \quad g = 9.80$$
+$$C_{1/2} = C_k\thinspace \mathrm{Exp}(\tfrac12\omega\Delta t) \qquad \dot v = C_{1/2}\thinspace a^b - [0\ \ 0\ \ g]^T, \quad g = 9.80$$
 
-$$p_{k+1} = p_k + v_k\Delta t + \tfrac12 a\,\Delta t^2 \qquad v_{k+1} = v_k + a\,\Delta t \qquad C_{k+1} = C_{1/2}\,\mathrm{Exp}(\tfrac12\omega\Delta t)$$
+$$p_{k+1} = p_k + v_k\Delta t + \tfrac12 \dot v\thinspace \Delta t^2 \qquad v_{k+1} = v_k + \dot v\thinspace \Delta t \qquad C_{k+1} = C_{1/2}\thinspace \mathrm{Exp}(\tfrac12\omega\Delta t)$$
+
+$a^b$ is the accelerometer's reading put right, in the phone's axes. It is not the car's acceleration: an
+accelerometer also feels gravity, and reads 9.8 m/s² upward when parked (specific force, often written
+$f$). $\dot v$ is the car's acceleration, with gravity taken out.
 
 Biases, scales and mount stay as they are. With $\alpha = |\phi|$ and $[\phi]_\times$ the cross-product matrix:
 
@@ -55,21 +59,21 @@ $$\mathrm{Exp}(\phi) = I + \frac{\sin\alpha}{\alpha}[\phi]_\times + \frac{1-\cos
 
 ## 3. Covariance propagation
 
-The errors move by the linearised equations, with $f^n = C_{1/2} f$ (gravity included):
+The errors move by the linearised equations, with $a^n = C_{1/2}\thinspace a^b$ (gravity still in it):
 
 $$\delta\dot p = \delta v$$
 
-$$\delta\dot v = -[f^n]_\times\,\delta\theta - C\,\delta b_a - C\,\mathrm{diag}(f)\,\delta s_a$$
+$$\delta\dot v = -[a^n]_\times\thinspace \delta\theta - C\thinspace \delta b_a - C\thinspace \mathrm{diag}(a^b)\thinspace \delta s_a$$
 
-$$\delta\dot\theta = -C\,\delta b_g - C\,\mathrm{diag}(\omega)\,\delta s_g$$
+$$\delta\dot\theta = -C\thinspace \delta b_g - C\thinspace \mathrm{diag}(\omega)\thinspace \delta s_g$$
 
-The rest have zero derivative. As a matrix $\delta\dot x = A\,\delta x$, and
+The rest have zero derivative. As a matrix $\delta\dot x = A\thinspace \delta x$, and
 
-$$F = I + A\,\Delta t \qquad P^- = F P F^T + Q \qquad Q = \mathrm{diag}(q_i^2)\,\Delta t$$
+$$F = I + A\thinspace \Delta t \qquad P^- = F P F^T + Q \qquad Q = \mathrm{diag}(q_i^2)\thinspace \Delta t$$
 
 - $F$'s attitude column is why GPS velocity corrects tilt and heading, and its bias
   columns why it corrects the biases: propagation builds their covariance with $\delta v$.
-- If readings are missing ($\Delta t > 0.08$ s), $(3\Delta t)^2$ is added to the velocity's variances
+- If readings are missing ($\Delta t \gt 0.08$ s), $(3\Delta t)^2$ is added to the velocity's variances
   and $(0.2\Delta t)^2$ to the attitude's.
 
 ## 4. Measurement update
@@ -82,14 +86,14 @@ a measurement $z$ with noise $\sigma$, the model's prediction $\hat z$ and a row
 | Innovation: what was measured less what was foretold | $\nu = z - \hat z$ |
 | Its expected variance | $S = h P^- h^T + \sigma^2$ |
 | Kalman gain (23 × 1) | $K = P^- h^T / S$ |
-| Error estimate | $\delta x = K\,\nu$ |
-| Covariance | $P^+ = P^- - K\,h P^- = (I - K h)\,P^-$ |
+| Error estimate | $\delta x = K\thinspace \nu$ |
+| Covariance | $P^+ = P^- - K\thinspace h P^- = (I - K h)\thinspace P^-$ |
 
 $\delta x$ then goes into the nominal state at once and is zero again:
 
-$$p \leftarrow p + \delta p \quad v \leftarrow v + \delta v \quad C \leftarrow \mathrm{Exp}(\delta\theta)\,C \quad b \leftarrow b + \delta b \quad s \leftarrow s + \delta s$$
+$$p \leftarrow p + \delta p \quad v \leftarrow v + \delta v \quad C \leftarrow \mathrm{Exp}(\delta\theta)\thinspace C \quad b \leftarrow b + \delta b \quad s \leftarrow s + \delta s$$
 
-$$\hat f \leftarrow \mathrm{unit}(\hat f + \delta\psi\,\hat l - \delta\vartheta\,\hat u) \quad \hat l \leftarrow \mathrm{unit}(\hat u\times\hat f) \quad \hat u \leftarrow \hat f\times\hat l$$
+$$\hat x_c \leftarrow \mathrm{unit}(\hat x_c + \delta\psi\thinspace \hat y_c - \delta\vartheta\thinspace \hat z_c) \quad \hat y_c \leftarrow \mathrm{unit}(\hat z_c\times\hat x_c) \quad \hat z_c \leftarrow \hat x_c\times\hat y_c$$
 
 $C$ is made orthogonal again. The next measurement uses the corrected state and $P^+$.
 
@@ -108,8 +112,8 @@ $\chi$ is the GPS's direction of travel, $V$ its speed. $h$ is zero where not li
 | Speed (V > 1 m/s) | $V - (v_e\sin\chi + v_n\cos\chi)$ | $[\sin\chi,\ \cos\chi]$ at $\delta v_e, \delta v_n$ | 0.2 m/s |
 | Direction (V > 1 m/s) | $-(v_e\cos\chi - v_n\sin\chi)$ | $[\cos\chi,\ -\sin\chi]$ at $\delta v_e, \delta v_n$ | max(0.1, 0.006 V) m/s |
 | Standing (V < 0.3 m/s), each axis | $-v_i$ | 1 at $\delta v_i$ | 0.1 m/s |
-| No sideways motion | $-\hat l\cdot v^b$ | $n = C\hat l$ at $\delta v$; $n\times v$ at $\delta\theta$; $-\hat f\cdot v^b$ at $\delta\psi$ | 0.3 + 0.02 v + 0.15 v·(turn rate) m/s |
-| No up or down motion | $-\hat u\cdot v^b$ | $n = C\hat u$ at $\delta v$; $n\times v$ at $\delta\theta$; $+\hat f\cdot v^b$ at $\delta\vartheta$ | 0.4 + 0.02 v m/s |
+| No sideways motion | $-\hat y_c\cdot v^b$ | $n = C\hat y_c$ at $\delta v$; $n\times v$ at $\delta\theta$; $-\hat x_c\cdot v^b$ at $\delta\psi$ | 0.3 + 0.02 v + 0.15 v·(turn rate) m/s |
+| No up or down motion | $-\hat z_c\cdot v^b$ | $n = C\hat z_c$ at $\delta v$; $n\times v$ at $\delta\theta$; $+\hat x_c\cdot v^b$ at $\delta\vartheta$ | 0.4 + 0.02 v m/s |
 | Scale held near 0, each axis | $-s_i$ | 1 at $\delta s_i$ | start value × $\sqrt{300/\Delta t_{fix}}$ |
 | Parked again: gyro bias | parked mean $- b_{g,i}$ | 1 at $\delta b_{g,i}$ | that mean's uncertainty |
 
@@ -161,7 +165,7 @@ The $\sigma$ and $q$ above are only where an unknown phone begins (`Tuning.kt`).
 While driving above 5 m/s, copies of the filter with one setting moved up or down get the same fixes for
 60 s. Each scores how well it foretold them, summed over the GPS measurements:
 
-$$\mathrm{score} = -\sum\left[\tfrac12\ln S + 4.5\,\ln\left(1 + \frac{\nu^2}{8S}\right)\right]$$
+$$\mathrm{score} = -\sum\left[\tfrac12\ln S + 4.5\thinspace \ln\left(1 + \frac{\nu^2}{8S}\right)\right]$$
 
 A copy that beats the present settings by 3 replaces them; otherwise the step is halved. All nine take
 about five minutes. The noise is not set from the size of $\nu$ alone, because that does not say
