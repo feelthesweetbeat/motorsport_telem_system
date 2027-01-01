@@ -2,12 +2,14 @@
 
 The wire format between the ESP32 and the app when the phone replaces the Due:
 the Venus GPS and the XBee are wired to the ESP32, and everything is computed on
-the phone (`.claude/decisions.md`, 2026-12-29). **A design: neither end is built.**
+the phone (`.claude/decisions.md`, 2026-12-29). **The ESP32's end is not built. Of the phone's, app 0.36 has the envelope, flags,
+pit calls and logging (`PitLink.kt`, tested only on the PC); GPS, telemetry and backfill are not built.**
 The ESP32's code is in its own project; this file is what the two agree on. With
 the Due fitted nothing changes: the relay stays byte-transparent and carries
 `telemetry-framing.md` as it is.
 
-The ESP32 does no telemetry work. It moves bytes and says how full it is.
+The ESP32 does no telemetry work. It moves bytes and says how full it is. Flags, pit calls and
+backfill pass through it unread (sections 4 and 5).
 
 ## 1. The envelope
 
@@ -74,7 +76,70 @@ STATUS, 20 bytes; the counts are since power-up:
   and of the free space last reported, and holds back backfill, never live frames.
 - Obey the XBee's CTS if it is wired.
 
-## 4. Load
+## 4. What the pit says, and who answers
+
+The pit's commands and their answers are the text lines of `telemetry-framing.md`. They
+travel inside RADIO messages, and **the ESP32 neither reads nor answers them**: an
+answer tells the pit wall that the driver's dash has the call, which only the phone knows.
+
+```
+GUI -> XBee -> XBee -> ESP32 -> Bluetooth -> phone     commands: type 02
+GUI <- XBee <- XBee <- ESP32 <- Bluetooth <- phone     answers and telemetry: type 81
+```
+
+A pit call, and the phone's answer:
+
+```
+C3 3C  02  07 00  50 49 54 20 34 35 0A  48 AF       "PIT 45\n"
+C3 3C  81  1F 00  21 41 43 4B 2C 50 2C 66 6C 61 67 3D 47 2C 70 69 74 3D 31 2C
+                  70 69 74 53 70 64 3D 34 35 0D 0A  B6 86
+                                                    "!ACK,P,flag=G,pit=1,pitSpd=45\r\n"
+```
+
+**For the ESP32:**
+
+- A RADIO message may hold part of a command, or several. Pass bytes on as they come, within
+  20 ms; do not wait for a line end.
+- While the phone is away, throw the pit's bytes away and count them in STATUS. Do not keep them:
+  a flag or a pit call delivered minutes late is worse than one the pit wall sees unanswered.
+
+**For the phone:**
+
+- Join the payloads into one stream and split it at `\r` or `\n`. Drop an unfinished line when
+  Bluetooth reconnects.
+- **Flags and pit calls** (section 9 there): take only the exact lines, show them at once, send
+  the `!ACK`, and carry the state in the frames. Keep it across a restart of the app, or a
+  red flag would turn green; the Due forgets it. (The app keeps it for an hour.)
+- **Logging** (`LOG 1`, `LOG 0`, `LOG`; the same section) starts and stops the phone's own log, whatever
+  its switch says. Answer once the file is open or closed, and tell the pit when the driver starts or
+  stops it. With the Due fitted these commands are the Due's and do not reach the phone.
+- **`SCHEMA`** must be answered, or the GUI shows nothing (section 4 there).
+- On connecting the GUI also sends `VENUES`, `RATE`, `TRACK`, `BEST`, `SEC` and `LAPS`.
+  Which of these the phone answers is still to be decided.
+
+## 5. Backfill without the Due
+
+The commands are the same: `FILL <first> <last> <stride>`, `NOFILL`, `FILLBPS <n>`, answered with
+`!FILLSTART`, replay frames and `!FILLEND`, or a refusal (`telemetry-framing.md` section 6,
+with the details the GUI depends on). The phone does it all, and the ESP32 keeps no frames.
+
+- **Numbering:** `seq` counts 40 a second although the phone's filter runs at 100 Hz. At 10 Hz
+  the phone sends 1000, 1004, 1008 ... A tick passed while Bluetooth is down keeps its number,
+  so the pit sees the hole and asks for it.
+- **What is kept:** every radio frame's full sample, sent or not, for the whole session. That is
+  about 3 MB an hour, so there is no 54-minute window as on the Due. Unlike the Due's card
+  these include the flag and the pit call.
+- **When a frame is older than the session**, refuse with the Due's words,
+  `!ERR,requested frames are older than the index`.
+- **Live first:** send the live frame when it is due, backfill only in between, at 7000 bytes a
+  second at most, and never more than 700 bytes of it waiting in the ESP32's queue (0.1 s).
+  Stop backfill while STATUS shows the queue filling, which means the XBee is holding off.
+- **A refused RADIO message** (STATUS counts them) needs no repair: the pit asks again.
+
+Two kinds of loss are mended this way: the radio's, and Bluetooth's. Live frames missed while
+Bluetooth is down are not sent late as live ones.
+
+## 6. Load
 
 | | bytes a second |
 |---|---|
@@ -86,13 +151,14 @@ STATUS, 20 bytes; the counts are since power-up:
 SPP carries roughly 12 000 to 85 000 bytes a second in practice (`hardware-reference.md`),
 so there is room, but not to waste at the low end.
 
-## 5. Telling the two modes apart
+## 7. Telling the two modes apart
 
 The ESP32 speaks first (STATUS on connecting). If the app sees a good envelope the
-phone is the computer, and only then does the app send envelopes. If it sees `A5 5A`
-frames or `!` lines, the Due is there and everything works as today.
+phone is the computer, and only then does the app send envelopes (it goes by STATUS alone). If it sees `A5 5A`
+frames or `!` lines, the Due is there and everything works as today. Until it knows, the app
+sends `SCHEMA` as plain text, for the Due; **the ESP32 must ignore bytes outside an envelope**.
 
-## 6. Pins
+## 8. Pins
 
 Suggested in December 2026 for the Thing Plus, not tried: Venus TX0 to GPIO16; XBee DIN from
 GPIO26, DOUT to GPIO25, CTS to GPIO27. All 3.3 V. The Venus runs at 115200.

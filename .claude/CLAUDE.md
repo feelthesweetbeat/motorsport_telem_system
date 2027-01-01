@@ -15,7 +15,7 @@ PyQt ground station in `gui/`. See `README.md` for the overview.
 - `architecture.md` - signal chain, rates, **measured** performance, RF link
   budget, gap assessment. Read before any claim about throughput or range.
 - `telemetry-framing.md` - the radio wire format: binary frame layout, CRC,
-  schema handshake, on-change/keyframes/stride, backfill messages. Change it
+  schema handshake, on-change/keyframes/stride, backfill, flags and pit calls. Change it
   with any change to `binEncode`, the flags or the schema lines.
 - `phone-link.md` - the planned message format between the ESP32 and the app for a
   car without the Due. A design; neither end is built.

@@ -51,7 +51,9 @@ class PhoneTimer(
     private fun feed(ms: Long, gps: Fix, fused: Fix? = null) { laps.fix(ms, gps, fused); at = ms }
 
     /** The filter is running: up, north and the first fixes are known. */
-    val live get() = ins.phase == Ins.Phase.RUNNING
+    val live get() = phase == Ins.Phase.RUNNING
+    val phase get() = ins.phase
+    val northError get() = ins.northError
 
     fun accel(ns: Long, x: Double, y: Double, z: Double) = ins.accel(ns, x, y, z)
     fun gyro(ns: Long, x: Double, y: Double, z: Double, rest: PhoneCal.Rest?) { ins.rest(rest); ins.gyro(ns, x, y, z) }

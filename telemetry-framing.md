@@ -228,6 +228,23 @@ sets the byte budget the replay may use (default 7000 B/s; past about
 8500 the LPX link drops frames). Replay frames are written only when the UART
 can take them without delaying the next live frame, so live keeps priority.
 
+What a second sender or receiver has to match (checked against the GUI's code, 2027-01-01):
+
+- **The ends of a range need not be frames.** Both are inclusive tick numbers. After
+  1000, 1004 and 1020 at stride 4 the GUI sends `FILL 1005 1019 4` and expects 1008, 1012
+  and 1016: the multiples of the stride inside. Without a stride, or with 0, the car uses
+  the live one; over 16 counts as 16.
+- **`!FILLEND` is what lets the GUI ask again.** Without it, it waits (frames asked for) / 15 + 5
+  seconds. A card fill's `<last>` may be lower than asked: it is cut to the newest tick.
+- **Refusals are matched by their first words**: `!ERR,no log to backfill`,
+  `!ERR,requested frames`, `!ERR,cannot open log`. On these the GUI drops the whole gap. Any
+  other `!ERR` leaves it waiting as above. A range that comes back unfilled three
+  times is dropped too.
+- **A new `FILL` ends the one running**, which is reported as `restarted`. `NOFILL` with
+  nothing running gets no answer. The GUI does not send `NOFILL`.
+- Gaps over 10 minutes are never asked for. The GUI counts 40 ticks a second for
+  that, so a sender must number its frames in 40 Hz ticks.
+
 **Replay frames** use the same frame format with `REPLAY | KEY` set and the
 stride in the high nibble:
 
@@ -322,3 +339,44 @@ to the pit are not sent to it. Its commands, each ending in a newline:
 
 The last three must match exactly, and each ends an SD download in
 progress.
+
+## 9. Race control: flags, pit calls and logging
+
+From the pit, each a line of its own (section 1):
+
+| Line | Does |
+|---|---|
+| `G`, `Y`, `R` | green, yellow or red flag |
+| `PIT <mph>` | calls the driver in, with the pit lane limit: 0 = none, over 99 counts as 99. Without a number the last limit stays |
+| `P` | the same as `PIT` without a number; the GUI does not send it |
+| `C` | withdraws the pit call. The limit is kept |
+
+The car answers each with its state after it:
+
+```
+!ACK,<letter>,flag=<G|Y|R>,pit=<0|1>,pitSpd=<mph>
+```
+
+`<letter>` is the command's; `PIT 45` is answered as `P`. **The answer is what sets the GUI's
+buttons**: a click alone does not, so a lost command shows as a button that did not stay down. The
+GUI does not repeat a command by itself. Pressing again is harmless.
+
+The state also goes out in the frames, as `raceFlag` (the letter's ASCII code),
+`pitRequested` and `pitSpeed`; that is where the phone gets it with the Due fitted. It
+is held in RAM: after a reboot the car is at green with no pit call, whatever was set before.
+
+Case does not matter. The Due goes by the first letter of any line it does not otherwise
+know, so a damaged line that starts with `R` is a red flag. A new receiver should take only the
+exact lines above.
+
+Logging, from the GUI's **Start logging** and **Stop logging**:
+
+| Line | Does | Answer |
+|---|---|---|
+| `LOG 1` | starts a new file, unless one is running | `!LOG,1,<file>`, or `!LOG,0,<why>` if it cannot |
+| `LOG 0` | closes the file | `!LOG,0`, once the file is safe |
+| `LOG` | nothing; the GUI asks on connecting | `!LOG,1,<file>` or `!LOG,0` |
+
+The button follows the answer, as for the flags. A `!LOG` may also come unasked, when logging changes at the car.
+
+`X` closes the log (as `LOG 0`) and is answered by an `!ACK` too; the GUI has no button for it.

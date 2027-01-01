@@ -44,6 +44,9 @@ import telemetry.Dash
 import telemetry.DriverView
 import telemetry.GpsSignal
 import telemetry.phoneDetails
+import telemetry.PitCommands
+import telemetry.PitCall
+import telemetry.Ins
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.log10
@@ -99,6 +102,7 @@ class MainActivity : Activity() {
         override fun run() {
             session?.let { show(it.latest) } ?: showIdle()
             showPhone()
+            logStarting()
             handler.postDelayed(this, REFRESH_MS)
         }
     }
@@ -165,7 +169,7 @@ class MainActivity : Activity() {
             row(dp(48), newSession, logging))
         val phone = side(R.string.phone, phoneStatus,
             row(dp(48), button(R.string.tracks, 14f) { showTracks() },
-                button(R.string.recalibrate, 14f) { confirm(R.string.recalibrate, R.string.recalibrate_ask) { phoneG.forget() } },
+                button(R.string.recalibrate, 14f) { confirm(R.string.recalibrate, R.string.recalibrate_ask) { phoneG.stop(); phoneG.forget() } },
                 button(R.string.new_session, 14f) {
                     confirm(R.string.new_session, R.string.new_session_ask_phone) { PhoneLaps.newSession(); tell(R.string.new_session_done) }
                 }),
@@ -310,7 +314,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         resumeLastDevice()
-        if (PhoneRecorder.allowed(this)) startPhone()
+        if (driving() && session !is DemoSession) startPhone()
         if (driving()) startPhoneLog()
         if (sensors.visibility == View.VISIBLE) { sensors.start(); keepAwake() }
         listenSignal(details.visibility == View.VISIBLE)
@@ -335,6 +339,7 @@ class MainActivity : Activity() {
             recorder?.car(f, schema)
             PhoneLaps.frame(f, s.latest.car)
         }
+        s.onLog = { on -> handler.post { if (session === s) pitLog(on) } }
         session = s.also { it.start() }
         keepAwake()
     }
@@ -357,16 +362,48 @@ class MainActivity : Activity() {
 
     // ---- the phone's own GPS and IMU ----
 
-    private fun startPhoneLog() {
-        if (!phoneLog.isChecked || recorder != null || session is DemoSession || !mayLocate()) return
+    private fun startPhoneLog(byPit: Boolean = false) {
+        if (!(phoneLog.isChecked || byPit) || recorder != null || session is DemoSession || !mayLocate()) return
         if (!PhoneRecorder.gpsOn(this)) tell(R.string.phone_log_gps_off)
-        recorder = PhoneRecorder(this, version) { phoneLogText.text = it }.also { r -> PhoneLaps.tuning?.let(r::tuning) }
+        recorder = PhoneRecorder(this, version, ::tellPitLog) { phoneLogText.text = it; tellPitLog() }.also { r -> PhoneLaps.tuning?.let(r::tuning) }
         keepAwake()
     }
 
+    private fun tellPitLog(why: String? = null) {
+        session?.toPit(PitCommands.logLine(recorder?.takeIf { !it.failed }?.name, why))
+    }
+    private fun tellPitLog() = tellPitLog(null)
+
+    /** The pit's LOG commands, when this phone is what logs. The pit is answered once the file is open or closed. */
+    private fun pitLog(on: Boolean?) {
+        when {
+            on == true && recorder == null -> {
+                startPhoneLog(byPit = true)
+                if (recorder == null) tellPitLog("the phone may not use its GPS")
+            }
+            on == false && recorder != null -> stopPhoneLog()
+            else -> tellPitLog()
+        }
+    }
+
+    private var startingPhase: Ins.Phase? = null
+    private var startingAt = 0L
+
+    /** Once a second until the filter runs, and as it gets further. */
+    private fun logStarting() {
+        val r = recorder
+        if (r == null) { startingPhase = null; return }
+        val phase = PhoneLaps.phase
+        val now = SystemClock.elapsedRealtime()
+        if (phase == startingPhase && (phase == Ins.Phase.RUNNING || now - startingAt < 1000)) return
+        startingPhase = phase; startingAt = now
+        r.starting(phase, phoneG.stillS, PhoneLaps.northError, phoneG.accelWait)
+    }
+
     /**
-     * The phone's own sensors, for whatever the car does not send. They run while the
-     * app is open, not just on the dash: the calibration needs its 5 s parked.
+     * The phone's own sensors, for whatever the car does not send. Dash starts them, and
+     * with them the calibration's 5 s parked: before that the phone may not be in its mount.
+     * Back leaves them running, or the filter would have to start again.
      */
     private fun startPhone() {
         if (phoneG.running && phoneG.located) return
@@ -466,11 +503,13 @@ class MainActivity : Activity() {
         val values = s?.frame?.values ?: emptyMap()
         val d = Dash.of(s?.schema, values, stale, s?.track, s?.sectors, s?.g ?: emptyList(), s?.gLimits ?: emptyList(),
             if (phoneShown()) phoneG.view() else null,
-            if (lapsShown()) PhoneLaps.view else null)
+            if (lapsShown()) PhoneLaps.view else null,
+            s?.call.takeIf { s != null && s.link == Link.CONNECTED && SystemClock.elapsedRealtime() - s.heardAt < RELAY_QUIET_MS }, PhoneLaps.mph)
         val link = status.text.toString()
         d.track?.let { status.append("  \u00B7  $it") }
         val phone = ArrayList<String>()
-        if (lapsShown()) phone += getString(if (PhoneLaps.tracks?.tracks.isNullOrEmpty()) R.string.phone_laps_no_tracks else if (PhoneLaps.live) R.string.phone_laps_live else R.string.phone_laps_on)
+        if (lapsShown()) phone += getString(if (PhoneLaps.tracks?.tracks.isNullOrEmpty()) R.string.phone_laps_no_tracks else R.string.phone_laps_on) + ", " +
+            getString(when (PhoneLaps.phase) { Ins.Phase.WAITING -> R.string.filter_park; Ins.Phase.LEVEL -> R.string.filter_north; Ins.Phase.RUNNING -> R.string.filter_live })
         if (phoneShown()) phone += getString(if (phoneG.hasGps) R.string.phone_g_on else R.string.phone_g_no_gps)
         recorder?.let {
             phone += getString(when {
@@ -485,6 +524,7 @@ class MainActivity : Activity() {
         carStatus.text = listOfNotNull(link, d.track.takeIf { !lapsShown() }).joinToString("  \u00B7  ") + "\n" + carText(s, car)
         phoneStatus.text = when {
             session is DemoSession -> ""
+            !phoneG.running && recorder == null -> getString(R.string.phone_waits)
             phone.isEmpty() -> getString(R.string.phone_standby)
             else -> (phone + listOfNotNull(d.track.takeIf { lapsShown() })).joinToString("  \u00B7  ")
         }
@@ -556,6 +596,7 @@ class MainActivity : Activity() {
             s.link == Link.DEMO -> getString(R.string.demo_running)
             s.link == Link.CONNECTING -> getString(R.string.connecting, deviceName)
             s.link == Link.RETRYING -> getString(R.string.retrying, deviceName)
+            s.call != null -> getString(if (now - s.heardAt < RELAY_QUIET_MS) R.string.relay_on else R.string.no_data, deviceName)
             stale -> getString(R.string.no_data, deviceName)
             else -> getString(R.string.connected, deviceName)
         }
@@ -581,7 +622,7 @@ class MainActivity : Activity() {
         if (code == ASK_LOCATION) {
             if (results.isEmpty()) return               // interrupted, not answered
             if (PhoneRecorder.allowed(this)) {
-                startPhone()
+                if (driving() && session !is DemoSession) startPhone()
                 if (driving()) startPhoneLog()
                 if (sensors.visibility == View.VISIBLE) sensors.start()
             } else {
@@ -602,7 +643,14 @@ class MainActivity : Activity() {
         deviceName = d.name ?: d.address
         message.text = ""
         prefs().edit().putString(LAST_DEVICE, d.address).apply()
-        begin(BluetoothSession(d))
+        val p = prefs()
+        // The pit's last word outlives the app being closed for a moment, but not until the next day.
+        val kept = System.currentTimeMillis() - p.getLong(CALL_AT, 0) in 0..CALL_KEPT_MS
+        val call = if (kept) PitCall(p.getString(CALL_FLAG, null)?.firstOrNull() ?: 'G', p.getBoolean(CALL_PIT, false), p.getInt(CALL_LIMIT, 0)) else PitCall()
+        begin(BluetoothSession(d, call) {
+            p.edit().putLong(CALL_AT, System.currentTimeMillis()).putString(CALL_FLAG, it.flag.toString())
+                .putBoolean(CALL_PIT, it.called).putInt(CALL_LIMIT, it.limit).apply()
+        })
     }
 
     /** Back to the car without a tap, unless it was stopped by hand. */
@@ -673,6 +721,9 @@ class MainActivity : Activity() {
         const val PHONE_LOG = "phoneLog"
         const val TRACK_FOLDER = "trackFolder"
         const val ASK_LOCATION = 2
+        const val RELAY_QUIET_MS = 3000L        // it says something every second
+        const val CALL_AT = "callAt"; const val CALL_FLAG = "callFlag"; const val CALL_PIT = "callPit"; const val CALL_LIMIT = "callLimit"
+        const val CALL_KEPT_MS = 3_600_000L
         const val PICK_TRACKS = 3
     }
 }

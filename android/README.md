@@ -103,9 +103,9 @@ the phone's own sensors fill in for what it does not.
 |---|---|---|---|
 | Track, laps, sectors, delta, reference | car | phone | phone |
 | CAL box and g-meter | car | car | phone |
-| Flag, pit call | car | car | blank |
+| Flag, pit call | car | car | blank; from the pit directly if the ESP32 is there without the Due (`phone-link.md`) |
 
-The status line says **PHONE LAPS** and **PHONE G** (or **PHONE G, NO GPS**) while they are the
+The status line says **PHONE LAPS** (then what its filter needs: **PARK 5 S**, **FINDING NORTH**, or **LIVE**) and **PHONE G** (or **PHONE G, NO GPS**) while they are the
 phone's. It needs the precise Location permission, asked for when the dash first opens.
 
 *Laps on the phone* follow the car's rules (`lap-counting.md`) and need **Tracks**.
@@ -121,7 +121,8 @@ phone's. It needs the precise Location permission, asked for when the dash first
   **PHONE LAPS, LIVE**.
 - How far to trust the GPS and the sensors, and how late the fixes are, is learned on each phone
   while driving above 11 mph and kept for the next drive (`Tuning.kt`). Allow 15 to 20 minutes of driving on a new phone.
-  The phone log's `T` lines show it. Checked on 2026-12-30 on the PC only, with five
+  The phone log's `T` lines show it. Of a simulated delay of 0.2 s it finds about half, more driving hardly helps
+  (12 tries, 2027-01-01). Checked on 2026-12-30 on the PC only, with five
   car drives altered to act as six kinds of phone: on the next drive the position between fixes was
   off by 0.30 m typically, against 0.48 m with fixed settings; with a poor GPS (2 m of wander) by
   2.6 m against 2.7. Lap times changed little. Never lost.
@@ -158,7 +159,7 @@ phone's. It needs the precise Location permission, asked for when the dash first
 - Mount the phone first, any way round. Then, as with the car: parked for 5 s
   (HOLD STILL), then about 50 s of speeding up, braking and turning above 10 mph
   ("accel n% to go"). Steady straight driving does not count.
-- It starts when the app opens and is kept if the app is left and reopened. Closing
+- It starts with **Dash**, not before, and is kept if the app is left and reopened. Closing
   the app starts it over. So does finding, parked for 5 s, that the phone has been tilted
   by over 10 degrees; that also clears the grip curve. Turning the phone while keeping it
   equally upright is not noticed: press **Recalibrate**.
@@ -188,7 +189,7 @@ without a fix in the last 3 s. It needs the precise Location permission, not the
   `phoneAccLong`, `phoneAccLat` and `phoneAccVert` (curbs) are the filter's, in the car's axes;
   `phoneAccelX` and such, in logs from before 0.34, the raw IMU in the phone's. The car's frames and the phone's own laps in the file are not read.
 - Until the filter runs (5 s parked, then some speeding up, braking and turning with GPS) there is
-  nothing of the IMU in it: app 0.34 no longer logs the raw readings, so a drive cannot be replayed
+  nothing of the IMU in it but `K` lines, once a second, that say what the filter is waiting for: app 0.34 no longer logs the raw readings, so a drive cannot be replayed
   through a changed filter either.
 - Roughly 45 MB an hour while the filter runs. It holds the places you drive: do not commit one.
 

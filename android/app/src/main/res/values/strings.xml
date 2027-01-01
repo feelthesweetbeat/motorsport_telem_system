@@ -7,6 +7,7 @@
     <string name="title">%1$s  v%2$s</string>
     <string name="car">CAR</string>
     <string name="phone">PHONE</string>
+    <string name="phone_waits">Calibration starts with Dash: 5 s parked, phone in its mount</string>
     <string name="phone_standby">Standing by: the car is sending</string>
     <string name="device">Device</string>
     <string name="demo">Demo</string>
@@ -20,6 +21,7 @@
     <string name="demo_running">DEMO - not the car</string>
     <string name="connecting">Connecting to %1$s</string>
     <string name="connected">Live: %1$s</string>
+    <string name="relay_on">Pit link: %1$s</string>
     <string name="no_data">NO DATA from %1$s</string>
     <string name="retrying">NO LINK to %1$s, retrying</string>
     <string name="paired_title">Paired devices</string>
@@ -66,7 +68,9 @@
     <string name="track_no_ref">no reference</string>
     <string name="ref_not_saved">%1$s could NOT be saved. Check the Tracks folder.</string>
     <string name="phone_laps_on">PHONE LAPS</string>
-    <string name="phone_laps_live">PHONE LAPS, LIVE</string>
+    <string name="filter_park">PARK 5 S</string>
+    <string name="filter_north">FINDING NORTH</string>
+    <string name="filter_live">LIVE</string>
     <string name="phone_laps_no_tracks">PHONE LAPS, NO TRACKS</string>
     <string name="phone_laps_log">Laps, by the phone and by the car (fixes = from the phone\'s GPS alone, to compare):</string>
     <string name="cancel">Cancel</string>

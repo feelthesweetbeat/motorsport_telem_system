@@ -79,6 +79,11 @@ class PhoneLog(private val out: Appendable) {
     /** How much the phone's sensors are trusted ([Tuning.text]): at the start and each time that is looked at again. */
     fun tuning(ns: Long, text: String) { out.append("T,$ns,${text.replace(' ', ',')}\n") }
 
+    /** How far the filter is with starting: what a log without F lines needs to be explained. */
+    fun starting(ns: Long, phase: Ins.Phase, stillS: Double, northError: Double?, accelWait: Int) {
+        out.append(String.format(Locale.US, "K,%d,%d,%.1f,%s,%d\n", ns, phase.ordinal, stillS, northError?.let { String.format(Locale.US, "%.1f", it) } ?: "", accelWait))
+    }
+
     companion object {
         const val HEAD =
             "# G,ns,utcMs,lat,lon,alt_m,acc_m,speed_mps,speedAcc_mps,course_deg,courseAcc_deg   phone GPS\n" +
@@ -86,6 +91,7 @@ class PhoneLog(private val out: Appendable) {
             "# R,ns,MHz,dB,...             GPS receiver gain; lower with weak satellites means interference\n" +
             "# B,ns,percent,plugged,charging   battery when it changes; plugged: 0 no, 1 charger, 2 USB, 4 wireless\n" +
             "# F,ns,lat,lon,alt_m,speed_mps,course_deg,heading_deg,roll_deg,pitch_deg,accForward_mps2,accLeft_mps2,yawRate_degps,gpsLag_s,accUp_mps2,rollRate_degps,pitchRate_degps,climb_mps   the phone's filter (Ins.kt); roll + left side up, pitch + nose down, yaw + left\n" +
+            "# K,ns,phase,still_s,north_deg,accelWait   the filter starting: 0 needs 5 s parked, 1 finding north (starts when known to 3 deg), 2 running\n" +
             "# H,ns,uptimeMs,names         the car's channels\n" +
             "# C,ns,uptimeMs,values        a frame from the car; ns is when it arrived\n" +
             "# L,ns,lap,ms,s1,s2,s3,record a lap timed by the phone, sectors in ms\n" +

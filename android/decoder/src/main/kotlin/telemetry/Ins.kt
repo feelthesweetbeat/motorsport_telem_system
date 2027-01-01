@@ -41,7 +41,7 @@ class Motion(val ns: Long, val lat: Double?, val lon: Double?, val altM: Double?
  *
  * It starts from [PhoneCal]'s parked calibration: gyro bias and which way is up.
  * Which way is north then follows from the first few seconds of speeding up, braking
- * and turning, by comparing the velocity changes of the sensors and the GPS.
+ * and turning, by comparing the velocities of the sensors and the GPS.
  *
  * Phones differ, so how much the GPS and the sensors are trusted is not fixed: while
  * driving, copies of the filter with one setting changed get the same fixes, and the
@@ -83,10 +83,11 @@ class Ins(val tuning: Tuning = Tuning(), private val out: (Long, Fix) -> Unit) {
     private var rest: PhoneCal.Rest? = null
 
     // Finding north.
-    /** Fading sums over the seconds so far: count, IMU east and north, GPS east and north, their squares, dot and cross. */
-    private val sums = DoubleArray(9)
+    /** At each fix of the last [NORTH_S] seconds: time, velocity east and north by the IMU (its own "north"), and by the GPS. */
+    private val seen = ArrayDeque<DoubleArray>()
     private var lastFix: GpsFix? = null
-    private var velAtFix: DoubleArray? = null
+    /** LEVEL: how well north is known by now, one standard deviation in degrees; null before there is anything to go by. */
+    var northError: Double? = null; private set
 
     private var lat0 = 0.0; private var lon0 = 0.0; private var alt0 = 0.0
     private var mLat = 1.0; private var mLon = 1.0
@@ -165,7 +166,7 @@ class Ins(val tuning: Tuning = Tuning(), private val out: (Long, Fix) -> Unit) {
     private fun reset() {
         phase = Phase.WAITING
         kept.clear()
-        lastFix = null; velAtFix = null
+        lastFix = null; seen.clear(); northError = null
         trials = emptyList()
     }
 
@@ -193,8 +194,7 @@ class Ins(val tuning: Tuning = Tuning(), private val out: (Long, Fix) -> Unit) {
         nowT = r.ns / 1e9
         phase = Phase.LEVEL
         mounted = false
-        sums.fill(0.0)
-        lastFix = null; velAtFix = null
+        lastFix = null; seen.clear(); northError = null
         for (i in kept) if (i.t > nowT) { step(now, i, i.t - nowT, null); nowT = i.t }
     }
 
@@ -305,31 +305,40 @@ class Ins(val tuning: Tuning = Tuning(), private val out: (Long, Fix) -> Unit) {
     }
 
     private fun findNorth(g: GpsFix) {
+        if (g.course == null && g.v > 1) return
+        val last = seen.lastOrNull()
+        if (last != null && g.t - last[0] < NORTH_APART_S) return
         val v = velocityAt(g.t) ?: return
-        val a = lastFix; val va = velAtFix
-        velAtFix = v
-        if (a == null || va == null || g.t - a.t > 2.5 || g.t <= a.t) return
-        if ((a.course == null && a.v > 1) || (g.course == null && g.v > 1)) return
-        fun ve(f: GpsFix) = f.v * sin(f.course ?: 0.0)
-        fun vn(f: GpsFix) = f.v * cos(f.course ?: 0.0)
-        val dt = g.t - a.t
-        val ge = (ve(g) - ve(a)) / dt; val gn = (vn(g) - vn(a)) / dt
-        val ie = (v[0] - va[0]) / dt; val inn = (v[1] - va[1]) / dt
-        for ((k, x) in doubleArrayOf(1.0, ie, inn, ge, gn, ie * ie + inn * inn, ge * ge + gn * gn, ie * ge + inn * gn, ie * gn - inn * ge).withIndex())
-            sums[k] = sums[k] * FADE + x
-        // Up may be some degrees out, which pushes the IMU steadily one way: compare what is left without the means.
-        val n = sums[0]
-        val mie = sums[1] / n; val min = sums[2] / n; val mge = sums[3] / n; val mgn = sums[4] / n
-        val imu = sums[5] - n * (mie * mie + min * min)
-        val gps = sums[6] - n * (mge * mge + mgn * mgn)
-        val dot = sums[7] - n * (mie * mge + min * mgn)
-        val cross = sums[8] - n * (mie * mgn - min * mge)
-        if (n < 8 || gps < NORTH_ENERGY || g.v < 5 || g.course == null || hypot(dot, cross) < 0.85 * (imu + gps) / 2) return
+        seen.addLast(doubleArrayOf(g.t, v[0], v[1], g.v * sin(g.course ?: 0.0), g.v * cos(g.course ?: 0.0)))
+        while (g.t - seen.first()[0] > NORTH_S) seen.removeFirst()
+        val n = seen.size
+        if (n < 8) return
+        // Velocities and not their changes, which would multiply a poor GPS's noise. Up may be some degrees
+        // out, which pushes the IMU steadily one way: a straight line in time is taken out of each.
+        val mean = DoubleArray(5) { k -> seen.sumOf { it[k] } / n }
+        val tt = seen.sumOf { (it[0] - mean[0]) * (it[0] - mean[0]) }
+        val slope = DoubleArray(5) { k -> seen.sumOf { (it[0] - mean[0]) * (it[k] - mean[k]) } / tt }
+        var imu = 0.0; var gps = 0.0; var dot = 0.0; var cross = 0.0
+        for (x in seen) {
+            val d = DoubleArray(5) { x[it] - mean[it] - slope[it] * (x[0] - mean[0]) }
+            imu += d[1] * d[1] + d[2] * d[2]; gps += d[3] * d[3] + d[4] * d[4]
+            dot += d[1] * d[3] + d[2] * d[4]; cross += d[1] * d[4] - d[2] * d[3]
+        }
+        if (imu < 1) return
+        // What is left after turning the one onto the other is the noise, and that says how good the angle is.
+        val fit = hypot(dot, cross)
+        val noise = max(NORTH_MPS * NORTH_MPS, (imu + gps - 2 * fit) / (2 * n - 5))
+        val error = sqrt(noise / imu)
+        northError = error * 180 / PI
+        if (error > NORTH_RAD || fit / imu !in 0.8..1.25 || g.v < 5 || g.course == null) return
 
         val yaw = atan2(cross, dot)
         // The steady push that is not the car's, in the IMU's level axes: the tilt that explains it.
-        val pe = mie - (cos(yaw) * mge + sin(yaw) * mgn); val pn = min - (cos(yaw) * mgn - sin(yaw) * mge)
+        val pe = slope[1] - (cos(yaw) * slope[3] + sin(yaw) * slope[4]); val pn = slope[2] - (cos(yaw) * slope[4] - sin(yaw) * slope[3])
         tilt(now.c, pn / G, -pe / G, 0.0)
+        val d1 = v[0] - mean[1] - slope[1] * (g.t - mean[0]); val d2 = v[1] - mean[2] - slope[2] * (g.t - mean[0])
+        val ve = mean[3] + slope[3] * (g.t - mean[0]) + cos(yaw) * d1 - sin(yaw) * d2
+        val vn = mean[4] + slope[4] * (g.t - mean[0]) + sin(yaw) * d1 + cos(yaw) * d2
         val c = now.c.copyOf()
         // Back to the time of the fix, then round to north.
         var end = nowT
@@ -345,9 +354,10 @@ class Ins(val tuning: Tuning = Tuning(), private val out: (Long, Fix) -> Unit) {
             r[3 + j] = sin(yaw) * c[j] + cos(yaw) * c[3 + j]
             r[6 + j] = c[6 + j]
         }
-        s = State(doubleArrayOf(g.e, g.n, g.u ?: 0.0), doubleArrayOf(ve(g), vn(g), 0.0), r)
+        s = State(doubleArrayOf(g.e, g.n, g.u ?: 0.0), doubleArrayOf(ve, vn, 0.0), r)
         at = g.t
         for (i in 0 until N) { pp[i].fill(0.0); pp[i][i] = START[i] * START[i] }
+        pp[8][8] = max(pp[8][8], 4 * error * error)
         for (k in GB..GB + 2) pp[k][k] += rest!!.gyroError * rest!!.gyroError
         regrade(tuning.times(Tuning.Knob.GRADE))
         phase = Phase.RUNNING
@@ -626,8 +636,11 @@ class Ins(val tuning: Tuning = Tuning(), private val out: (Long, Fix) -> Unit) {
         private val GRADED = AB..GS + 2
         private val PAIRS = listOf(listOf(Tuning.Knob.LAG, Tuning.Knob.POS), listOf(Tuning.Knob.SPEED, Tuning.Knob.COURSE),
             listOf(Tuning.Knob.SHAKE, Tuning.Knob.ALT), listOf(Tuning.Knob.GRADE, Tuning.Knob.TURN), listOf(Tuning.Knob.CLAIM))
-        private const val NORTH_ENERGY = 20.0
-        private const val FADE = 0.97
+        private const val NORTH_S = 60.0
+        private const val NORTH_APART_S = 0.45
+        /** A GPS's speed is taken to be no better than this, and north must be this well known (twice that is what the filter starts with). */
+        private const val NORTH_MPS = 0.3
+        private const val NORTH_RAD = 0.05
         private const val NHC_S = 0.2
         // Where a new phone begins; Tuning takes it from there.
         var POS_M = 0.15; var ALT_M = 4.0; var SPEED_MPS = 0.2; var COURSE_RAD = 0.006

@@ -67,12 +67,14 @@ class Dash(
         fun of(schema: Schema?, values: Map<String, Double>, stale: Boolean, track: Pair<Int, String>? = null,
                sectors: Sectors? = null, g: List<GPoint> = emptyList(),
                gLimits: List<GLimit> = emptyList(), phone: PhoneMotion? = null,
-               laps: LapView? = null): Dash {
+               laps: LapView? = null,
+               /** From the pit straight to this phone, without the Due; [mph] is then the phone's own speed. */
+               call: PitCall? = null, mph: Double? = null): Dash {
             fun get(name: String): Double? =
                 if (stale || schema == null || schema.channels.none { it.name == name && schema.onRadio(it) }) null
                 else values[name]
-            val pit = get("pitRequested")?.let { it != 0.0 }
-            val limit = if (pit == true) get("pitSpeed") ?: 0.0 else 0.0
+            val pit = if (call != null) call.called else get("pitRequested")?.let { it != 0.0 }
+            val limit = if (pit != true) 0.0 else call?.limit?.toDouble() ?: get("pitSpeed") ?: 0.0
             val on = if (laps != null) laps.sectors else sectors.takeIf { !stale }
             // Track 255 is none, and then lapElapsed only counts from power-on.
             val elapsed = if (laps != null) laps.elapsed else get("lapElapsed")?.takeIf { (get("trackId") ?: 255.0) != 255.0 }
@@ -81,10 +83,10 @@ class Dash(
             return Dash(
                 calLeft = calHold,
                 accelWait = accelWait,
-                flag = get("raceFlag")?.toInt()?.toChar()?.takeIf { it in "GYR" },
+                flag = if (call != null) call.flag else get("raceFlag")?.toInt()?.toChar()?.takeIf { it in "GYR" },
                 pitCalled = pit,
                 pitLimit = limit.toInt(),
-                tooFast = limit > 0 && DriverView.shownMph(values) > limit,
+                tooFast = limit > 0 && (if (call != null) mph ?: 0.0 else DriverView.shownMph(values)) > limit,
                 lap = if (laps != null) laps.lap else get("lapCount")?.toInt(),
                 lastLap = (if (laps != null) laps.lastLap else get("lastLap"))?.takeIf { it > 0 }?.let { DriverView.lapTime(it) },
                 delta = if (laps != null) laps.delta else get("deltaBest")?.takeIf { (get("deltaValid") ?: 0.0) != 0.0 },

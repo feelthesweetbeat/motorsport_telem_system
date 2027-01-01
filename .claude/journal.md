@@ -12,9 +12,9 @@ the day's main result, not complete logs.
 
 ## 2027-01-01
 
-Lap Analysis and the Track Editor open the phone app's logs, with the usual filters and no estimator.
+Lap Analysis and the Track Editor open the phone app's logs and time laps from its filter, logged at 100 Hz in place of the raw IMU. Three Chuckwalla logs replayed give the car's 19 laps within 0.05 s.
 
-App 0.35 logs the phone filter's output at 100 Hz, vertical speed and acceleration included, in place of the raw IMU; both tabs time laps from it. In older logs the path between the 1 Hz fixes is filled in. Three Chuckwalla logs replayed as phone logs give the car's 19 laps, all within 0.05 s. Not yet tried on a phone.
+App 0.35 on a drive: the filter never started, the GPS's speed being too noisy. App 0.36 finds north from velocities, and takes flags, pit calls and log start/stop through the ESP32 (PC-tested only). In 0.37 calibration waits for Dash. Driven: live after 72 s, good to the end, until the phone was moved while driving, which it does not notice.
 
 ## 2026-12-31
 

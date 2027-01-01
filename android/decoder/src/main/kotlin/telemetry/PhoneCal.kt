@@ -92,6 +92,9 @@ class PhoneCal {
     /** Forward, left and up in the phone's axes; null until solved. */
     val axes: List<DoubleArray>? get() = up.takeIf { ready }?.let { listOf(fwd, left, it) }
 
+    /** Seconds held still so far, of the [STILL_S] it takes. */
+    val stillS: Double get() = if (stillFrom < 0) 0.0 else (lastNs - stillFrom) / 1e9
+
     /** The car's `calHold`: eighths of the hold-still time left, 0 = done or given up. */
     val calHold: Int get() {
         if (up != null || holdOver) return 0
@@ -106,7 +109,8 @@ class PhoneCal {
 
     /** rad/s. */
     fun gyro(ns: Long, x: Double, y: Double, z: Double) {
-        if (ns < lastNs - 1_000_000_000L) dropStretch()
+        // Also after a pause, as when the app was left: what it did meanwhile is not known.
+        if (ns < lastNs - 1_000_000_000L || ns > lastNs + 1_000_000_000L) dropStretch()
         if (firstNs < 0) firstNs = ns
         lastNs = ns
         if (ns - firstNs > HOLD_MAX_S * 1e9) holdOver = true

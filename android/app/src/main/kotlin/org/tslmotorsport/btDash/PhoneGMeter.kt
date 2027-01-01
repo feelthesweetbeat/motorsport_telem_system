@@ -104,6 +104,9 @@ class PhoneGMeter(private val context: Context) {
 
     fun clearLimits() = phoneLimits.clear()
 
+    val stillS get() = phoneCal.stillS
+    val accelWait get() = phoneCal.accelWait
+
     /** Starts the calibration from nothing: for a phone that has been turned in its mount. */
     fun forget() {
         phoneCal = PhoneCal()

@@ -13,6 +13,7 @@ import telemetry.CarState
 import telemetry.DriverView
 import telemetry.Fix
 import telemetry.Frame
+import telemetry.Ins
 import telemetry.LapDone
 import telemetry.LapView
 import telemetry.Motion
@@ -51,6 +52,12 @@ object PhoneLaps {
     val view: LapView @Synchronized get() = timer.takeIf { !tracks?.tracks.isNullOrEmpty() }?.view(SystemClock.elapsedRealtime()) ?: LapView.NONE
     /** The phone's sensors know where it is between the fixes. */
     val live: Boolean @Synchronized get() = timer?.live ?: false
+    val phase: Ins.Phase @Synchronized get() = timer?.phase ?: Ins.Phase.WAITING
+    val northError: Double? @Synchronized get() = timer?.northError
+    @Volatile private var speed = 0.0
+    @Volatile private var speedAt = 0L
+    /** By the phone's own sensors; null without GPS. */
+    val mph: Double? get() = (speed / 0.44704).takeIf { speedAt != 0L && SystemClock.elapsedRealtime() - speedAt < 3000 }
     /** Laps by the phone and by the car, newest first, to compare. */
     @Volatile var log: List<String> = emptyList(); private set
     /** Told of every lap the phone counts, on the decoder's thread. */
@@ -88,8 +95,10 @@ object PhoneLaps {
             // The phone's name too: a backup put on another phone must not bring these along.
             timer?.tuning ?: Tuning.parse(kept.getString(PHONE, null)),
             { it.text.let { text -> kept.edit().putString(PHONE, text).apply(); onTuned?.invoke(text) } },
-            { onMotion?.invoke(it) })
+            { m -> m.speedMps?.let(::speed); onMotion?.invoke(m) })
     }
+
+    private fun speed(mps: Double) { speed = mps; speedAt = SystemClock.elapsedRealtime() }
 
     private fun counted(l: LapDone) {
         note("phone", l.number, l.ms / 1000.0, if (l.record) "" else "  counted only")
@@ -120,6 +129,7 @@ object PhoneLaps {
     @Synchronized
     fun phoneFix(ns: Long, lat: Double, lon: Double, altM: Double?, speedMps: Double?, course: Double?, accuracyM: Double?,
                  speedErrorMps: Double?, courseErrorDeg: Double?) {
+        if (!live) speedMps?.let(::speed)
         timer?.fix(ns, lat, lon, altM, speedMps, course, accuracyM, speedErrorMps, courseErrorDeg)
     }
 

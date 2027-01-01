@@ -152,14 +152,14 @@ the sensor errors go back to what the last stop showed.
 ## 6. Starting: up, then north
 
 Parked for 5 s: the mean accelerometer reading gives up, the mean gyro reading its bias. Then
-the velocity changes per second of the IMU, $(i_e, i_n)$ in level axes with unknown
-north, are compared with the GPS's, $(g_e, g_n)$, over the seconds driven, each less its mean:
+the IMU's velocities $(i_e, i_n)$, in level axes with unknown north, are compared with the
+GPS's, $(g_e, g_n)$, at the fixes of the last 60 s, each less its straight line in time:
 
 $$\mathrm{yaw} = \mathrm{atan2}\left(\sum i_e g_n - i_n g_e,\ \sum i_e g_e + i_n g_n\right)$$
 
-A steady difference between the two is tilt left from parking, and is taken out. The filter starts
-once there was enough speeding up, braking and turning and the two agree. **On a bench it never
-starts**: without motion there is no north, and the position is the GPS's.
+The lines' slopes differ by the tilt left from parking, which is taken out. The misfit gives the angle's
+error; the filter starts once that is below 3°, so noisier GPS needs more driving. **On a bench it
+never starts**: no motion, no north.
 
 ## 7. Settings learned for each phone
 
