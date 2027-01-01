@@ -2,8 +2,8 @@
 
 The error-state Kalman filter in `android/decoder/src/main/kotlin/telemetry/Ins.kt`: the phone's
 accelerometer and gyro carry position, velocity and attitude on, and each GPS fix (1 Hz) corrects them
-and the sensors' errors. Lap timing uses its position. The car's and the PC's filters are in
-`estimator.md`; results are in `android/README.md`.
+and the sensors' errors. Lap timing uses its position. The other filters are in `estimator_car.md` and
+`estimator_gui.md`; results are in `android/README.md`.
 
 ## 1. States
 
@@ -52,8 +52,8 @@ and $\tilde\omega$ likewise. The gain is $\cos^2(\pi f/200)$ at frequency $f$ in
 |---|---|---|---|---|---|
 | 0.98 | 0.90 | 0.50 | 0.15 | 0.02 | 0 |
 
-What would fold to a steady push (near 100 Hz) is gone. Velocity and position get no delay, because the
-integral is complete up to its stamp. What the sensor itself folds down, from above 100 Hz, stays in.
+Velocity and position get no delay, because the integral is complete up to its stamp. What the sensor
+itself folds down, from above 100 Hz, stays in.
 
 Then, every step $\Delta t$ ($\circ$ is element by element):
 
@@ -63,9 +63,7 @@ $$C_{1/2} = C_k\thinspace \mathrm{Exp}(\tfrac12\omega\Delta t) \qquad \dot v = C
 
 $$p_{k+1} = p_k + v_k\Delta t + \tfrac12 \dot v\thinspace \Delta t^2 \qquad v_{k+1} = v_k + \dot v\thinspace \Delta t \qquad C_{k+1} = C_{1/2}\thinspace \mathrm{Exp}(\tfrac12\omega\Delta t)$$
 
-$a^b$ is the accelerometer's reading put right, in the phone's axes. It is not the car's acceleration: an
-accelerometer also feels gravity, and reads 9.8 m/s² upward when parked (specific force, often written
-$f$). $\dot v$ is the car's acceleration, with gravity taken out.
+$a^b$ still has gravity in it (9.8 m/s² upward when parked); $\dot v$ is the car's acceleration, without.
 
 Biases, scales and mount stay as they are. With $\alpha = |\phi|$ and $[\phi]_\times$ the cross-product matrix:
 
@@ -111,8 +109,7 @@ $$\hat x_c \leftarrow \mathrm{unit}(\hat x_c + \delta\psi\thinspace \hat y_c - \
 
 $C$ is made orthogonal again. The next measurement uses the corrected state and $P^+$.
 
-**In words:** $K$ is the state's covariance with the prediction over the innovation's variance. For
-one position axis, $K_p = P_{pp}/(P_{pp} + \sigma^2)$: near 1 the GPS is taken, near 0 the IMU. The same
+For one position axis, $K_p = P_{pp}/(P_{pp} + \sigma^2)$: near 1 the GPS is taken, near 0 the IMU. The same
 innovation corrects every other state $i$ by $P_{ip}/S$, which is how a position miss ends up in the biases.
 
 ### The measurements
@@ -177,13 +174,12 @@ The $\sigma$ and $q$ above are only where an unknown phone begins (`Tuning.kt`).
 | CLAIM | how far to believe the phone's own claim of a worse position than usual |
 
 While driving above 5 m/s, copies of the filter with one setting moved up or down get the same fixes for
-60 s. Each scores how well it foretold them, summed over the GPS measurements:
+60 s. Each scores how well it foretold them:
 
 $$\mathrm{score} = -\sum\left[\tfrac12\ln S + 4.5\thinspace \ln\left(1 + \frac{\nu^2}{8S}\right)\right]$$
 
 A copy that beats the present settings by 3 replaces them; otherwise the step is halved. All nine take
-about five minutes. The noise is not set from the size of $\nu$ alone, because that does not say
-whether the GPS or the IMU was wrong.
+about five minutes.
 
 ## 8. How fast it follows the GPS
 
@@ -196,6 +192,5 @@ With gain $K_p$, a part $1 - K_p$ of the offset is left after each fix, so $\tau
 | Learned, good GPS (POS −1, SHAKE +0.5) | 0.95 | 0.3 s | 2 fixes | 0.48 m |
 | Learned, poor GPS (POS +2, SHAKE +1) | 0.50 | 1.5 s | 5 fixes | 0.28 m |
 
-So it bridges the time between fixes but averages out little GPS noise, and slow drift not at all.
-The learning rewards foretelling the next fix, which can teach it to follow drift. A state for the
-GPS's drift might help over seconds, not from lap to lap. Not built; the drift must be measured first.
+So it bridges the time between fixes but averages out little GPS noise, and slow drift not at all. A state
+for the GPS's drift might help over seconds, not from lap to lap. Not built.

@@ -25,8 +25,9 @@ PyQt ground station in `gui/`. See `README.md` for the overview.
 - `estimator.md` - ~41k words: frames, sign conventions, state vectors,
   calibration, lap timing, the card layout. Never read it whole; search the
   heading you need. If you change a frame or a sign, change it here first.
-- `estimator_phone.md` - the phone app's filter (`Ins.kt`): states, starting
-  uncertainties, and the equations. Short; change it with the filter.
+- `estimator_car.md` (the Due, `fuse...`), `estimator_gui.md` (`fusion_full.py`),
+  `estimator_phone.md` (`Ins.kt`) - each filter's states, starting uncertainties and
+  equations. Under 2000 words each by rule; change them with the filter.
 - `NOTICE.md` - the licence statement and every third-party component's
   licence. Read before adding a dependency or vendoring code.
 - `.claude/decisions.md` - key decisions with reasons and status, newest first. Read

@@ -211,45 +211,10 @@ rate.
 
 ## 6. State vectors
 
-### 6.1 Firmware, `tsl_daq_tlm_hud.ino` + `gui/fusion.py` — 6 states
+### 6.1 Car
 
-Sized for the Due: a Cortex-M3 with **no FPU**, where every float operation is
-software-emulated and state dimension is a real budget.
-
-```
-[ posN, posE, speed, heading, gyro_bias, accel_bias ]
-```
-
-Scale factors and the lever arm are **not** estimated here. They come from the
-PC as constants. This is not only a compute decision: on-car, a bias and a scale
-on the same channel are near-degenerate, and the PC measures scale better anyway
-(section 7).
-
-**Running on the car since 2026-10-06.** The filter lives in the
-`/* ----= Sensor fusion =--- */` block, predicting at 40 Hz off the IMU sample
-clock and correcting once per `$GPRMC` - the one sentence carrying position,
-Doppler speed and course together, so the three are self-consistent. `.text`
-grew 94,280 -> 105,928 bytes and `.bss` by 368.
-
-It publishes nine channels, to both the SD CSV (appended after `seq`, so no
-existing column moves) and the binary frames (ids 38..46):
-
-| channel | from |
-|---------|------|
-| `fusedLat`, `fusedLon` | the filter's N/E, converted back through the session origin |
-| `fusedSpeed` | the speed state |
-| `fusedAccLong`, `fusedAccLat` | specific force at the CoM, bias and boot offset removed |
-| `fusedRollRate`, `fusedPitchRate`, `fusedYawRate` | gyro on the mount triad, bias removed |
-| `fusedAlt` | **GPS only** - a two-state [alt, climb] filter, no IMU |
-
-`fusedAlt` is the honest exception: six states have no vertical channel, so it
-is a *filtered* GPS altitude, not a fused one. It is worth having anyway -
-vertical is the noisiest GPS channel by two or three times.
-
-Note the naming: the car writes `fusedAccLong`, the PC writes
-`fused_accelLong`. Deliberately different, so both can be plotted on the same
-axes - seeing where the six-state filter on the car disagrees with the
-twenty-four-state one in post is the point.
+6 states, live on the Due. Moved to [estimator_car.md](estimator_car.md). The records below are of the
+work around it.
 
 #### Lap timing runs on the fused solution (2026-10-06)
 
@@ -731,39 +696,9 @@ Python line for line and run against `fusion.Ekf6` on the round2 log:
   here, which is not a given for a recursive filter and is worth the check since
   doubles would double the cost of every operation in the hot path.
 
-### 6.2 PC, `gui/fusion_full.py` — 24 error-states
+### 6.2 Ground station
 
-Compute is effectively free when post-processing a CSV, so this estimates
-everything the data supports.
-
-```
-[ dp(3), dv(3), dtheta(3), b_g(3), b_a(3), s_g(3), s_a(3), r_imu(3) ]
-```
-
-An **error-state (indirect)** formulation: the nominal trajectory propagates with
-the full nonlinear equations and the filter carries only the error, so the
-small-angle attitude linearisation stays valid however far the car rotates.
-
-Body frame **is** the IMU frame here, so the attitude quaternion absorbs the
-mount rotation and there is no separate mount-orientation calibration to get
-wrong. The `fused_*` channels are then rotated into the car frame of section 1
-using the mount rotation recovered from the converged attitude.
-
-Measurements:
-
-| update | from | observes |
-|--------|------|----------|
-| position | GPS, ENU | position, and indirectly everything |
-| velocity | GPS Doppler, ENU | velocity, accel bias |
-| specific force | accelerometer vs **GPS-derived** acceleration | attitude, accel bias/scale, lever arm |
-
-The specific-force update must compare against `a_enu - g_enu` using the
-vehicle's actual acceleration, obtained by differentiating GPS velocity and
-smoothing it in **both** directions (free offline). Comparing against gravity
-alone — the obvious thing to write — reads cornering as tilt and injects about
-16 degrees of false attitude continuously.
-
----
+24 error-states, over a log on the PC. Moved to [estimator_gui.md](estimator_gui.md).
 
 ### 6.3 Phone
 
