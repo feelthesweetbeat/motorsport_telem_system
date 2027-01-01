@@ -44,6 +44,7 @@ import fetch_track as ft
 import filters as flt
 import laptiming as lt
 import paths
+import phone_log
 from mapview import (ATTRIBUTION as MAP_ATTRIBUTION, MapView,
                      lonlat_to_meters, lonlat_to_meters_array,
                      meters_to_lonlat)
@@ -924,18 +925,24 @@ class TrackEditor(QtWidgets.QWidget):
             "Telemetry CSV (*.csv *.CSV);;All files (*)")
         if not path:
             return
+        phone = phone_log.is_phone_log(path)
         # Four channels, not forty: the row dicts for a 33 MB log are
         # hundreds of megabytes and this tab wants a trace, not a table.
         got = load_log(self, path, fields=("uptime", "latitude", "longitude",
-                                           "speedMph"))
+                                           "speedMph"),
+                       reader=phone_log.read_phone_log if phone else None)
         if got is None:
             self._say("cancelled - %s not loaded" % os.path.basename(path))
             return
-        t = got["uptime"]
-        la, lo, sp = got["latitude"], got["longitude"], got["speedMph"]
-        if not t:
+        if phone:
+            t, la, lo, sp = got.positions()
+        else:
+            t = got["uptime"]
+            la, lo, sp = got["latitude"], got["longitude"], got["speedMph"]
+        if not len(t):
             QtWidgets.QMessageBox.warning(
                 self, "Nothing to read",
+                "No usable GPS fixes in that phone log." if phone else
                 "No valid '$' telemetry records in that file.")
             return
         self.path = path
@@ -977,6 +984,11 @@ class TrackEditor(QtWidgets.QWidget):
             % (os.path.basename(path), len(self.t), dur, fixes, int(bad.sum())))
         self.report.clear()
         self._log("loaded %s" % os.path.basename(path))
+        if phone:
+            self._log("  phone log: %d of %d GPS fixes usable, %s"
+                      % (got.used, got.fixes,
+                         "path by the phone's filter" if len(got.kinds["F"])
+                         else "the path between them filled in"))
         for k, v in sorted(rep.items(), key=lambda kv: -kv[1]):
             self._log("  filtered - %s: %d samples" % (k, v))
         if fixes:

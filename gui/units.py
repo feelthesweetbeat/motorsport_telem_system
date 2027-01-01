@@ -64,6 +64,19 @@ _add(("fused_speed", "fused_velE", "fused_velN", "fused_velU"), "mph", MPH_PER_M
 _add(("fused_accelLong", "fused_accelLat", "fused_accelVert",
       "fusedAccLong", "fusedAccLat"), "g", 1.0 / G0)
 
+# ---- the phone app's log (phone_log.py), in the phone's own axes -----------
+_add(("phoneAccelX", "phoneAccelY", "phoneAccelZ"), "g", 1.0 / G0)
+_add(("phoneGyroX", "phoneGyroY", "phoneGyroZ"), "deg/s", 180.0 / np.pi)
+_add(("phoneLat", "phoneLon", "phoneCourse", "phoneHeading", "phoneRoll",
+      "phonePitch"), "deg")
+_add(("phoneSpeed",), "mph")
+_add(("phoneClimb",), "mph", MPH_PER_MS)
+_add(("phoneAccLong", "phoneAccLat", "phoneAccVert"), "g", 1.0 / G0)
+_add(("phoneYawRate", "phoneRollRate", "phonePitchRate"), "deg/s")
+_add(("gpsAccuracy", "phoneAlt"), "m")
+_add(("signalL1", "signalL5"), "dB-Hz")
+_add(("batteryPct",), "%")
+
 # raw counts -> engineering units, per axis for the accelerometer
 for _i, _ax in enumerate("XYZ"):
     _T["accel" + _ax] = ("g", 1.0 / COUNTS_PER_G[_i])
@@ -96,6 +109,11 @@ _add(("hdop",), "")
 # filter behind it and gets no tag.
 SRC_CAR = "car 6-state"
 SRC_PC = "PC 24-state"
+SRC_PHONE = "phone 23-state"
+_PHONE = ("phoneLat", "phoneLon", "phoneAlt", "phoneSpeed", "phoneCourse",
+          "phoneHeading", "phoneRoll", "phonePitch", "phoneAccLong",
+          "phoneAccLat", "phoneAccVert", "phoneYawRate", "phoneRollRate",
+          "phonePitchRate", "phoneClimb")
 # fusedAlt is the exception and it is worth being honest about: a six-state
 # filter has no inertial vertical channel, so this is a two-state filter on GPS
 # altitude alone, not a fused one. The firmware says so where it computes it.
@@ -106,6 +124,8 @@ def source(name):
     """Which filter produced `name`, or "" for a channel that is not fused."""
     if name in _SRC:
         return _SRC[name]
+    if name in _PHONE:
+        return SRC_PHONE
     if name.startswith("fused_"):
         return SRC_PC
     if name.startswith("fused"):

@@ -290,11 +290,12 @@ def apply_filters(data, settings, lat_key="latitude", lon_key="longitude",
 FUSED_NEVER = ("fused_qw", "fused_qx", "fused_qy", "fused_qz")
 # Angles that wrap at 360. Smoothing these raw turns one 359 -> 1 step into a
 # ramp back through 180, which puts the car briefly facing the wrong way.
-FUSED_WRAPPED = ("fused_heading", "fused_yaw")
+FUSED_WRAPPED = ("fused_heading", "fused_yaw", "phoneCourse", "phoneHeading")
 # The fused position triad. These are the estimator's equivalent of lat/lon, so
 # they follow the same opt-in as lat/lon: smoothing them moves where the car was
 # and therefore moves lap and sector times.
-FUSED_POSITION = ("fused_posE", "fused_posN", "fused_posU")
+FUSED_POSITION = ("fused_posE", "fused_posN", "fused_posU",
+                  "phoneLat", "phoneLon", "phoneAlt")
 
 
 def lowpass_wrapped_deg(v, fs, cutoff_hz, passes=1):

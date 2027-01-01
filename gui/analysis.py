@@ -27,6 +27,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 import filters as flt
 import laptiming as lt
+import phone_log
 import serialport
 import units as un
 
@@ -1231,6 +1232,7 @@ class LapAnalysis(QtWidgets.QWidget):
         self.map_fused_cb = QtWidgets.QCheckBox("Fused (dotted)")
         self.map_fused_cb.setToolTip(
             "The car's own GPS + IMU position (fusedLat / fusedLon) as logged,\n"
+            "or the phone's (phoneLat / phoneLon) in a phone log,\n"
             "in the lap's colour. Cursor markers stay on the raw GPS path.")
         for _cb in (self.map_raw_cb, self.map_fused_cb):
             _cb.toggled.connect(self._map_paths_changed)
@@ -1281,6 +1283,9 @@ class LapAnalysis(QtWidgets.QWidget):
             "Telemetry CSV (*.csv *.CSV);;All files (*)")
         if not path:
             return
+        if phone_log.is_phone_log(path):
+            self._open_phone_log(path)
+            return
         # The log's own column header, when it has one. A device that writes
         # this format and has channels the car does not - the model rocket's
         # rssi/snr/hdop/vbat/mode - names them there, and without this they are
@@ -1296,7 +1301,6 @@ class LapAnalysis(QtWidgets.QWidget):
                 "No valid '$' telemetry records in that file.")
             return
         self.rows = rows
-        self.log_path = path
         # Pull every numeric channel into arrays now. The log is viewable from
         # this point on, with no track selected and before any lap detection -
         # if a session is suspect, "is there anything in this file at all?" is
@@ -1312,8 +1316,40 @@ class LapAnalysis(QtWidgets.QWidget):
                 self.raw[name] = col
                 if kind == GENERIC:
                     self.generic.add(name)
-        self.fused = {}
-        self.fuse_label.setText("")
+        self._log_opened(path, ("speedMph", "accelX"))
+
+    def _open_phone_log(self, path):
+        """The phone app's own log: its readings, filtered like any other's."""
+        log = load_log(self, path, reader=phone_log.read_phone_log)
+        if log is None:
+            self._say("cancelled - %s not loaded" % os.path.basename(path))
+            return
+        raw = log.channels()
+        fused = log.filtered(raw["uptime"]) if "uptime" in raw else {}
+        if len(raw) + len(fused) < 2:
+            QtWidgets.QMessageBox.warning(
+                self, "Nothing to read",
+                "This phone log has no sensor or GPS readings in it.")
+            return
+        self.t = raw["uptime"]
+        self.rows = range(len(self.t))      # only ever counted
+        self.raw = raw
+        self.generic = {k for k in phone_log.UNFILTERED if k in raw}
+        self._log_opened(
+            path, ("phoneSpeed", "phoneAccLat") if fused
+            else ("speedMph", "phoneAccelX"),
+            "phone log, %d of %d GPS fixes usable, %s"
+            % (log.used, log.fixes, "laps by the phone's filter" if fused
+               else "no filter in it: path between them filled in"), fused)
+
+    def _log_opened(self, path, defaults, phone=None, fused=None):
+        """Show what open_log has put in self.t, self.raw and self.generic."""
+        self.log_path = path
+        self.fused = fused or {}        # a phone log brings its own
+        # The estimator is built on the car's IMU and its mounting.
+        self.fuse_btn.setEnabled(phone is None)
+        self.fuse_label.setText("" if phone is None
+                                else "not available for a phone log")
         self._apply_filters()
         self.s = None
         self._map_framed = False
@@ -1335,8 +1371,7 @@ class LapAnalysis(QtWidgets.QWidget):
         # file would re-add speedMph to a deliberately narrowed selection.
         if not self.chan_list.selectedItems():
             for r in range(self.chan_list.count()):
-                if self._chan_name(self.chan_list.item(r)) in ("speedMph",
-                                                               "accelX"):
+                if self._chan_name(self.chan_list.item(r)) in defaults:
                     self.chan_list.item(r).setSelected(True)
         if not self.chan_list.selectedItems() and self.chan_list.count():
             self.chan_list.item(0).setSelected(True)
@@ -1346,9 +1381,10 @@ class LapAnalysis(QtWidgets.QWidget):
         fixes = int(np.sum(np.isfinite(lat) & (lat != 0))) if lat is not None else 0
         dur = self.t[-1] - self.t[0] if len(self.t) > 1 else 0.0
         self.file_label.setText(
-            f"{os.path.basename(path)} - {len(rows):,} records, {dur:.1f} s, "
+            f"{os.path.basename(path)} - {len(self.rows):,} records, {dur:.1f} s, "
             f"{len(self.data)} channels, {fixes:,} with a GPS fix"
-            + (f"   ({len(self.generic)} from the file's own header, "
+            + ("   (%s)" % phone if phone
+               else f"   ({len(self.generic)} from the file's own header, "
                f"unprocessed)" if self.generic else "")
             + ("   (no GPS - lap timing unavailable, data still plotted)"
                if fixes < 10 else ""))
@@ -2113,8 +2149,8 @@ class LapAnalysis(QtWidgets.QWidget):
         self.track.set_sectors([L * self.s1.value() / 100.0,
                                 L * self.s2.value() / 100.0])
 
-        lat = self.data.get("latitude")
-        lon = self.data.get("longitude")
+        # The GPS's, or the phone's filter where its log has that.
+        lat, lon, speed = phone_log.best_position(self.data)
         good = (np.isfinite(lat) & np.isfinite(lon) & (lat != 0) & (lon != 0)
                 if lat is not None and lon is not None
                 else np.zeros(len(self.t), bool))
@@ -2141,7 +2177,7 @@ class LapAnalysis(QtWidgets.QWidget):
         # The speed goes along so this tab applies the car's rules at the line:
         # a slow crossing counts a lap, but not one that can be a best.
         self.laps = lt.find_laps(self.t, self.s, self.track,
-                                 speed_mph=self.data.get("speedMph"),
+                                 speed_mph=speed,
                                  lateral=self.lateral)
         # The reference's comparability depends on the track just loaded, so
         # the description is re-stated against it rather than against whatever
@@ -2324,6 +2360,8 @@ class LapAnalysis(QtWidgets.QWidget):
         must not be smoothed into the path.
         """
         lat, lon = self.raw.get("fusedLat"), self.raw.get("fusedLon")
+        if lat is None:
+            lat, lon = self.fused.get("phoneLat"), self.fused.get("phoneLon")
         if lat is None or lon is None or len(lat) != len(self.t):
             return
         m = (lt.lap_slice(self.t, lap) & np.isfinite(lat) & np.isfinite(lon)

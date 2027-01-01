@@ -462,8 +462,10 @@ def read_log(path, progress=None, fields=None, columns=None):
     return rows if cols is None else cols
 
 
-def load_log(parent, path, fields=None, columns=None):
+def load_log(parent, path, fields=None, columns=None, reader=None):
     """read_log() behind a progress dialog. None if the user cancelled.
+
+    `reader(path, progress=...)` replaces read_log for another kind of file.
 
     The dialog has a 400 ms minimum duration, so a small log opens with no
     flicker at all and only a long one puts anything on screen - which is the
@@ -491,6 +493,8 @@ def load_log(parent, path, fields=None, columns=None):
         return True
 
     try:
+        if reader is not None:
+            return reader(path, progress=tick)
         return read_log(path, progress=tick, fields=fields,
                         columns=columns)
     finally:

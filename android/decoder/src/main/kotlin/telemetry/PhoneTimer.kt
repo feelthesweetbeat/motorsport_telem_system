@@ -24,6 +24,8 @@ class PhoneTimer(
     /** What is known of this phone's sensors; it is improved while driving. */
     val tuning: Tuning = Tuning(),
     private val onTuned: (Tuning) -> Unit = {},
+    /** All the filter knows, at each gyro reading, for the log. */
+    private val onMotion: ((Motion) -> Unit)? = null,
 ) {
     private val check = LapEngine(tracks, refs, onLap = { if (!byCar) onCheck(it) }, learn = false)
     private val laps = LapEngine(tracks, refs, onRef = { check.reference(it); onRef(it) }, onLap = onLap)
@@ -44,7 +46,7 @@ class PhoneTimer(
         insAt = ms
         if (byCar && ms - carAt > CAR_MS) byCar = false
         if (!byCar && ms > at) feed(ms, f)
-    }
+    }.also { it.onMotion = onMotion }
 
     private fun feed(ms: Long, gps: Fix, fused: Fix? = null) { laps.fix(ms, gps, fused); at = ms }
 

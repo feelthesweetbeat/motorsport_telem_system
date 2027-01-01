@@ -15,6 +15,7 @@ import telemetry.Fix
 import telemetry.Frame
 import telemetry.LapDone
 import telemetry.LapView
+import telemetry.Motion
 import telemetry.PhoneCal
 import telemetry.PhoneTimer
 import telemetry.RefLap
@@ -47,7 +48,7 @@ object PhoneLaps {
     /** What was loaded; null until something is. */
     @Volatile var tracks: Tracks? = null; private set
     /** The lap clock runs on between fixes; it stops if they do. */
-    val view: LapView @Synchronized get() = timer?.view(SystemClock.elapsedRealtime()) ?: LapView.NONE
+    val view: LapView @Synchronized get() = timer.takeIf { !tracks?.tracks.isNullOrEmpty() }?.view(SystemClock.elapsedRealtime()) ?: LapView.NONE
     /** The phone's sensors know where it is between the fixes. */
     val live: Boolean @Synchronized get() = timer?.live ?: false
     /** Laps by the phone and by the car, newest first, to compare. */
@@ -56,13 +57,14 @@ object PhoneLaps {
     @Volatile var onLap: ((LapDone) -> Unit)? = null
     /** Told what the filter has learned of this phone, as text, each time that is looked at again. */
     @Volatile var onTuned: ((String) -> Unit)? = null
+    /** Told what the filter makes of the sensors, 100 times a second. */
+    var onMotion: ((Motion) -> Unit)? = null
     val tuning: String? @Synchronized get() = timer?.tuning?.text
     /** Told on the UI thread when a reference could not be saved. */
     var onSaveFailed: ((String) -> Unit)? = null
 
     /** Reads the folder and starts the timing again with what is in it; [done] runs on the UI thread. */
     fun load(context: Context, from: TrackFolder, done: () -> Unit) {
-        val kept = context.applicationContext.getSharedPreferences("tuning", Context.MODE_PRIVATE)
         disk.execute {
             val t = from.load()
             synchronized(this) {
@@ -70,13 +72,23 @@ object PhoneLaps {
                 tracks = t
                 carSessions = null
                 carLap = null
-                timer = if (t.tracks.isEmpty()) null else PhoneTimer(t.tracks, t.refs, ::save, ::counted, { note("fixes", it.number, it.ms / 1000.0) },
-                    // The phone's name too: a backup put on another phone must not bring these along.
-                    timer?.tuning ?: Tuning.parse(kept.getString(PHONE, null)),
-                    { it.text.let { text -> kept.edit().putString(PHONE, text).apply(); onTuned?.invoke(text) } })
+                timer = newTimer(context, t)
             }
             main.post(done)
         }
+    }
+
+    /** Before there are any tracks: the filter runs for the log, and no laps are timed. */
+    @Synchronized
+    fun begin(context: Context) { if (timer == null) timer = newTimer(context, Tracks(emptyList(), emptyMap(), emptyList())) }
+
+    private fun newTimer(context: Context, t: Tracks): PhoneTimer {
+        val kept = context.applicationContext.getSharedPreferences("tuning", Context.MODE_PRIVATE)
+        return PhoneTimer(t.tracks, t.refs, ::save, ::counted, { note("fixes", it.number, it.ms / 1000.0) },
+            // The phone's name too: a backup put on another phone must not bring these along.
+            timer?.tuning ?: Tuning.parse(kept.getString(PHONE, null)),
+            { it.text.let { text -> kept.edit().putString(PHONE, text).apply(); onTuned?.invoke(text) } },
+            { onMotion?.invoke(it) })
     }
 
     private fun counted(l: LapDone) {

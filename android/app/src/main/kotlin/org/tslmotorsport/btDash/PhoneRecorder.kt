@@ -9,11 +9,6 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
@@ -23,8 +18,10 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
+import telemetry.Battery
 import telemetry.Frame
 import telemetry.LapDone
+import telemetry.Motion
 import telemetry.PhoneLog
 import telemetry.Schema
 import java.io.BufferedWriter
@@ -36,13 +33,12 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Writes the phone's own GPS and IMU, and the car's frames, to one file until
- * [stop]. For finding out how well a phone could time laps; the dash uses none of it.
+ * Writes the phone's own GPS, what the filter makes of it and the IMU, and the car's
+ * frames, to one file until [stop]. For finding out how well a phone can time laps.
  * All writing is on its own thread. [done] runs on the UI thread with a line to show.
  */
 class PhoneRecorder(context: Context, version: String, private val done: (String) -> Unit) {
     private val app = context.applicationContext
-    private val sensors = app.getSystemService(SensorManager::class.java)
     private val gps = app.getSystemService(LocationManager::class.java)
     private val thread = HandlerThread("phone log").apply { start() }
     private val handler = Handler(thread.looper)
@@ -62,12 +58,6 @@ class PhoneRecorder(context: Context, version: String, private val done: (String
     @Volatile var failed = false; private set
     val hasGps get() = fixAt != 0L && SystemClock.elapsedRealtime() - fixAt < 3000
 
-    private val sensorListener = object : SensorEventListener {
-        override fun onSensorChanged(e: SensorEvent) =
-            write { sensor(if (e.sensor.type == Sensor.TYPE_ACCELEROMETER) 'A' else 'W', e.timestamp, e.values) }
-        override fun onAccuracyChanged(s: Sensor, accuracy: Int) {}
-    }
-
     private val fixListener = object : FixListener() {
         override fun onLocationChanged(l: Location) {
             val ns = l.elapsedRealtimeNanos
@@ -86,16 +76,21 @@ class PhoneRecorder(context: Context, version: String, private val done: (String
         }
     }
 
-    private val satellites = object : GnssStatus.Callback() {
-        override fun onSatelliteStatusChanged(s: GnssStatus) {
-            val used = (0 until s.satelliteCount).filter { s.usedInFix(it) }
-            val l5 = used.count { s.hasCarrierFrequencyHz(it) && s.getCarrierFrequencyHz(it) < 1.3e9f }
-            write { satellites(SystemClock.elapsedRealtimeNanos(), s.satelliteCount, used.size, l5) }
-        }
+    private val signal = PhoneSignal(app, handler, { write { satellites(SystemClock.elapsedRealtimeNanos(), it) } },
+        { write { gain(SystemClock.elapsedRealtimeNanos(), it) } })
+
+    private var battery: Battery? = null
+
+    private fun noteBattery() {
+        val b = PhoneSignal.battery(app)
+        if (b == null || b == battery) return
+        battery = b
+        write { battery(SystemClock.elapsedRealtimeNanos(), b) }
     }
 
     private val flush = object : Runnable {
         override fun run() {
+            noteBattery()
             guard { out?.flush() }                  // a crash or flat battery loses this much
             if (!failed) handler.postDelayed(this, FLUSH_MS)
         }
@@ -112,6 +107,7 @@ class PhoneRecorder(context: Context, version: String, private val done: (String
                     override fun close() = o.close()
                 }.bufferedWriter()
                 log = PhoneLog(out!!).also { it.head(about) }
+                noteBattery()
                 listen()
             }
         }
@@ -120,16 +116,12 @@ class PhoneRecorder(context: Context, version: String, private val done: (String
 
     @SuppressLint("MissingPermission")              // allowed() is checked by MainActivity
     private fun listen() {
-        // 200 Hz, the most Android gives without another permission.
-        for (s in listOf(sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER),
-            sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED) ?: sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)))
-            if (s != null) sensors.registerListener(sensorListener, s, 5000, handler)
         try {
             // 0 ms: as often as this phone's GPS can.
             gps.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, fixListener, thread.looper)
-            gps.registerGnssStatusCallback(satellites, handler)
         } catch (_: SecurityException) {            // withdrawn just now: the dash says there is no GPS
         } catch (_: IllegalArgumentException) { }   // no GPS in this device
+        signal.start()
     }
 
     private fun open(): OutputStream {
@@ -157,6 +149,9 @@ class PhoneRecorder(context: Context, version: String, private val done: (String
         handler.post { write { lap(ns, l) } }
     }
 
+    /** What the filter makes of the sensors. */
+    fun motion(m: Motion) { handler.post { write { motion(m) } } }
+
     /** What the filter has learned of this phone. */
     fun tuning(text: String) {
         val ns = SystemClock.elapsedRealtimeNanos()
@@ -179,9 +174,8 @@ class PhoneRecorder(context: Context, version: String, private val done: (String
 
     fun stop() {
         handler.post {
-            sensors.unregisterListener(sensorListener)
             gps.removeUpdates(fixListener)
-            gps.unregisterGnssStatusCallback(satellites)
+            signal.stop()
             log = null                              // a car frame may still be queued behind this
             guard { out?.close() }
             if (!failed) {

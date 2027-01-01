@@ -12,6 +12,7 @@
     <string name="demo">Demo</string>
     <string name="disconnect">Disconnect</string>
     <string name="back">Back</string>
+    <string name="battery">%1$d%%</string>
     <string name="details">Details</string>
     <string name="dash">Dash</string>
     <string name="dropouts">App %1$s. Blank for over 1 s: %2$d times</string>

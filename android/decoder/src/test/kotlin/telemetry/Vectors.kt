@@ -171,12 +171,22 @@ private fun ins() {
     val cal = PhoneCal()
     val laps = ArrayList<Pair<Double, LapDone>>(); val byFixes = ArrayList<Pair<Double, LapDone>>()
     var t = 0.0; var best = 0L
-    val timer = PhoneTimer(listOf(track), onRef = { best = it.lapMs }, onLap = { laps += t to it }, onCheck = { byFixes += t to it })
+    var motions = 0; var offPlace = 0.0; var offTurn = 0.0; var offAcc = 0.0
+    var s = 0.0; var v = 0.0
+    val timer = PhoneTimer(listOf(track), onRef = { best = it.lapMs }, onLap = { laps += t to it }, onCheck = { byFixes += t to it }, onMotion = { q ->
+        if (t > 120) {
+            val (x, y) = xy(s); fun turn(a: Double, b: Double) = kotlin.math.abs((a - b + 540).mod(360.0) - 180)
+            val course = Math.toDegrees(-s / r).mod(360.0)
+            motions++
+            offPlace = maxOf(offPlace, Math.hypot((q.lat!! - 36.58) * mLat - y, (q.lon!! + 121.75) * mLon - x), kotlin.math.abs(q.speedMps!! - v), kotlin.math.abs(q.climbMps!!))
+            offTurn = maxOf(offTurn, turn(q.course!!, course), turn(q.heading!!, course), maxOf(kotlin.math.abs(q.roll!!), kotlin.math.abs(q.pitch!!), kotlin.math.abs(q.yawRate!! - Math.toDegrees(v / r)), kotlin.math.abs(q.rollRate!!), kotlin.math.abs(q.pitchRate!!)))
+            offAcc = maxOf(offAcc, kotlin.math.abs(q.accForward!! - 2.5 * kotlin.math.cos(t / 3)), kotlin.math.abs(q.accLeft!! - v * v / r), kotlin.math.abs(q.accUp!!))
+        }
+    })
     // The same drive without a gyro, and with one that stops half way.
     val without = ArrayList<LapDone>(); val fixesOnly = PhoneTimer(listOf(track), onLap = { without += it })
     val stopped = ArrayList<LapDone>(); val stops = PhoneTimer(listOf(track), onLap = { stopped += it })
     var worst = 0.0
-    var s = 0.0; var v = 0.0
     val past = ArrayDeque<DoubleArray>()
     val ins = Ins { ms, f ->
         val (x, y) = xy(s)
@@ -223,6 +233,8 @@ private fun ins() {
     check("ins: within 1 m between fixes", worst < 1.0, true)
     // Always turning left at much the same rate, a scale error and a bias look alike.
     check("ins: gyro bias within 0.06 deg/s", (0..2).all { kotlin.math.abs(ins.sensorErrors[3 + it] - gBias[it]) < 0.001 }, true)
+    println("    motion: off by %.2f m or m/s, %.2f deg, %.3f m/s2 at most in %d".format(offPlace, offTurn, offAcc, motions))
+    check("motion: place, angles and accelerations in the car's axes", listOf(motions in 20_990..21_010, offPlace < 1, offTurn < 1.5, offAcc < 0.3), List(4) { true })
     val truth = crossings.zipWithNext { a, b -> (b - a) * 1000 }
     fun off(l: List<LapDone>) = l.zip(truth).maxOf { (a, b) -> kotlin.math.abs(a.ms - b) }
     check("timer: every lap counted, by the filter, the fixes, without a gyro and when it stops",
@@ -241,6 +253,15 @@ private fun ins() {
     check("timer: the car's positions come first", timer.view(Math.round(t * 1000) + 10).lap, laps.size)
     timer.forget()
     check("timer: a moved phone finds itself again", timer.live, false)
+    // Without GPS the accelerations go on, a hit from below with them; the place does not.
+    val blind = ArrayList<Motion>(); ins.onMotion = { blind += it }
+    for (i in 1..700) {
+        t += 0.01
+        val ns = Math.round(t * 1e9); val hit = if (i == 690) 20.0 else 0.0
+        val f = DoubleArray(3) { ((9.80 + hit) * m.up[it]) * aScale[it] + aBias[it] }
+        ins.accel(ns, f[0], f[1], f[2]); ins.gyro(ns, gBias[0], gBias[1], gBias[2])
+    }
+    check("motion: a curb after 5 s without GPS", listOf(blind.size, blind.count { (it.accUp ?: 0.0) in 19.5..20.5 }, blind[100].lat != null, blind.last().lat), listOf(700, 1, true, null))
 }
 
 /** [SensorMeans]: vibration is kept out, the integral is right up to the stamp, whatever the phone's timing. */
@@ -655,15 +676,23 @@ fun main() {
         val log = PhoneLog(this)
         val s = Schema(listOf(Channel(0, "a", 0, 1.0, ""), Channel(1, "logOnly", 0, 1.0, ""), Channel(2, "b", 0, 1.0, "")), 0b101)
         fun f(ms: Long, vararg v: Pair<String, Double>) = Frame(1, ms, false, false, 4, mapOf(*v))
-        log.sensor('A', 5, floatArrayOf(0.5f, -9.75f, 1f))
         log.fix(6, 1000, 36.5864568, -121.7566466, 200.0, null, 40.25)
-        log.satellites(7, 30, 12, 5)
+        fun sat(used: Boolean, onL5: Boolean, dbHz: Double) = GpsSignal.Sat(used, onL5, dbHz)
+        val heard = GpsSignal.of(listOf(sat(true, false, 40.0), sat(true, false, 30.0), sat(false, false, 20.0), sat(false, false, 38.0),
+            sat(true, false, 36.0), sat(true, true, 33.5), sat(false, true, 0.0)))
+        log.satellites(7, heard)
+        log.satellites(7, GpsSignal.of(listOf(sat(false, false, 0.0))))
+        log.gain(7, sortedMapOf(1575 to 41.256, 1176 to -3.0))
+        log.battery(7, Battery(87, 2, true))
+        check("phone details: signal and battery", phoneDetails(heard, mapOf(1575 to 41.256), Battery(87, 2, false)),
+            "GPS sats 4 used, 6 heard, 7 listed\nSignal   L1 36 dB-Hz   L5 34 dB-Hz\nGain     1575 MHz 41.3 dB\nBattery  87 %, USB, not charging")
+        check("phone details: nothing known", phoneDetails(null, emptyMap(), null), "GPS sats -\nSignal   L1 -   L5 -\nGain     -\nBattery  -")
         log.car(8, f(900, "a" to 1.0), s)
         log.car(9, f(1000, "a" to 1.0, "b" to -2.5), s)
         log.tuning(10, "1 0 2")
-        check("phone log: every kind of line", toString(), "A,5,0.5,-9.75,1.0\n" +
-            "G,6,1000,36.58645680,-121.75664660,200.000,,40.250\nS,7,30,12,5\n" +
-            "H,8,uptimeMs,a,b\nC,8,900,1.0,\nC,9,1000,1.0,-2.5\nT,10,1,0,2\n")
+        log.motion(Motion(11, 36.5, -121.75, 200.0, 25.0, 90.25, null, -0.001, null, 1.5, -2.056, null, 0.16, 20.0, -0.5, 0.07, -1.25))
+        check("phone log: every kind of line", toString(), "G,6,1000,36.58645680,-121.75664660,200.000,,40.250\nS,7,7,4,1,6,36.0,33.5\nS,7,1,0,0,0,,\nR,7,1176,-3.00,1575,41.26\nB,7,87,2,1\n" +
+            "H,8,uptimeMs,a,b\nC,8,900,1.0,\nC,9,1000,1.0,-2.5\nT,10,1,0,2\nF,11,36.50000000,-121.75000000,200.00,25.000,90.25,,0.00,,1.50,-2.06,,0.160,20.00,-0.50,0.07,-1.250\n")
     }
 
     AxisTrace(listOf(1.0, 2.0, 4.0)).run {

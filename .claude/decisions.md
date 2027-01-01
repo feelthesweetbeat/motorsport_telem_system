@@ -10,6 +10,17 @@ from dated notes; where a date was not recorded, it says so.
 
 ---
 
+## The phone logs its filter's output, not its raw IMU, and the ground station uses that
+
+**2027-01-01 · Status: implemented on `dev/phoneSensors` (app 0.35); replayed, not yet driven**
+
+The project owner asked for it. Lap Analysis and the Track Editor time a phone log's laps from the
+phone's own filter and run no estimator themselves; the GPS stays beside it as its own channels.
+The filter is logged at its full 100 Hz so that curb strikes show: averaged to 20 Hz, the hardest bump of
+the 2026-12-29 drive falls from 0.55 to 0.35 g. Vertical acceleration was added for the same reason.
+The raw 200 Hz IMU is no longer logged (45 MB an hour instead of 110). The price, accepted: nothing of the
+IMU before the filter runs, and no replaying a drive through a changed filter.
+
 ## The phone's IMU is read at 200 Hz and averaged to 100 by trapezoidal integration
 
 **2026-12-31 · Status: implemented on `dev/phoneSensors` (app 0.31); replayed, not yet driven**

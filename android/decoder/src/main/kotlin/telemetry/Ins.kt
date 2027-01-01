@@ -17,6 +17,19 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
+ * What [Ins] makes of one moment of the sensors' clock. Signs as in estimator.md: [course] and
+ * [heading] clockwise from north; [roll] + = left side up, [pitch] + = nose down, [yawRate] and
+ * [accLeft] + = to the left. Degrees, m and s; accelerations without gravity, and like the rates
+ * the mean since the last one. The place, speed, course and climb are null after 5 s without
+ * GPS; what needs the way the phone sits in the car is null until that is known. [lagS] is how
+ * much later than this clock the GPS stamps its fixes.
+ */
+class Motion(val ns: Long, val lat: Double?, val lon: Double?, val altM: Double?, val speedMps: Double?, val course: Double?,
+             val heading: Double?, val roll: Double?, val pitch: Double?, val accForward: Double?, val accLeft: Double?,
+             val yawRate: Double?, val lagS: Double, val accUp: Double?, val rollRate: Double?, val pitchRate: Double?,
+             val climbMps: Double?)
+
+/**
  * Inertial navigation with the phone's own sensors: position, velocity and
  * attitude in east-north-up come from the accelerometer and gyro alone, and each
  * GPS fix corrects them and what is wrong with the sensors (an error-state Kalman
@@ -42,6 +55,9 @@ import kotlin.math.sqrt
  * sensors' clock in ns. Not thread safe.
  */
 class Ins(val tuning: Tuning = Tuning(), private val out: (Long, Fix) -> Unit) {
+    /** Told of all it knows at each gyro reading, for the log. */
+    var onMotion: ((Motion) -> Unit)? = null
+
     private class Imu(val t: Double, val f: DoubleArray, val w: DoubleArray)
     private class GpsFix(val t: Double, val e: Double, val n: Double, val u: Double?, val v: Double, val course: Double?,
         /** How much worse than usual, from 1: position, speed, direction. */
@@ -121,6 +137,7 @@ class Ins(val tuning: Tuning = Tuning(), private val out: (Long, Fix) -> Unit) {
         step(now, i, t - nowT, null)
         nowT = t
         if (phase != Phase.RUNNING) return
+        onMotion?.invoke(motion(ns, i, t - at <= ALONE_S))
         if (t - at > ALONE_S) return                // until the next fix
         if (t >= sent + STEP_S || t < sent - 5) {
             sent = t
@@ -128,6 +145,21 @@ class Ins(val tuning: Tuning = Tuning(), private val out: (Long, Fix) -> Unit) {
             outLag += (tuning.lag - outLag).coerceIn(-LAG_STEP_S, LAG_STEP_S)
             out(Math.round((t + outLag) * 1000), Fix(lat0 + now.p[1] / mLat, lon0 + now.p[0] / mLon, hypot(now.v[0], now.v[1]) / 0.44704))
         }
+    }
+
+    private fun motion(ns: Long, i: Imu, placed: Boolean): Motion {
+        fun deg(x: Double) = x * 180 / PI
+        fun car(x: Double) = x.takeIf { mounted }
+        fun place(x: Double) = x.takeIf { placed }
+        val speed = hypot(now.v[0], now.v[1])
+        val f = rotate(now.c, fwd); val l = rotate(now.c, left); val u = rotate(now.c, up)
+        // Without gravity, which the attitude knows.
+        val a = DoubleArray(3) { (i.f[it] - bias[it]) * (1 - bias[6 + it]) - G * now.c[6 + it] }
+        val w = DoubleArray(3) { (i.w[it] - bias[3 + it]) * (1 - bias[9 + it]) }
+        return Motion(ns, place(lat0 + now.p[1] / mLat), place(lon0 + now.p[0] / mLon), place(alt0 + now.p[2]), place(speed),
+            if (placed && speed > 1) deg(atan2(now.v[0], now.v[1])).mod(360.0) else null, car(deg(atan2(f[0], f[1])).mod(360.0)),
+            car(deg(atan2(l[2], u[2]))), car(-deg(atan2(f[2], hypot(f[0], f[1])))), car(dot(a, fwd)), car(dot(a, left)),
+            car(deg(dot(w, up))), outLag, car(dot(a, up)), car(deg(dot(w, fwd))), car(deg(dot(w, left))), place(now.v[2]))
     }
 
     private fun reset() {

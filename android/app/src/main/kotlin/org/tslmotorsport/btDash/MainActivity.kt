@@ -42,6 +42,8 @@ import telemetry.CarState
 import telemetry.Channel
 import telemetry.Dash
 import telemetry.DriverView
+import telemetry.GpsSignal
+import telemetry.phoneDetails
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.log10
@@ -64,6 +66,14 @@ class MainActivity : Activity() {
     @Volatile private var recorder: PhoneRecorder? = null
     private var asked: Asked? = null
     private lateinit var back: Button
+    private lateinit var battery: TextView
+    /** The battery and Back, on every screen but the first. */
+    private lateinit var corner: LinearLayout
+    private lateinit var phoneText: TextView
+    private var gpsSignal: GpsSignal? = null
+    private var gpsGain = emptyMap<Int, Double>()
+    private val signal by lazy { PhoneSignal(this, handler, { gpsSignal = it }, { gpsGain = it }) }
+    private var signalOn = false
     private var backCallback: Any? = null                  // OnBackInvokedCallback, Android 13+
     private lateinit var status: TextView
     private lateinit var driver: TextView
@@ -88,6 +98,7 @@ class MainActivity : Activity() {
     private val refresh = object : Runnable {
         override fun run() {
             session?.let { show(it.latest) } ?: showIdle()
+            showPhone()
             handler.postDelayed(this, REFRESH_MS)
         }
     }
@@ -105,6 +116,8 @@ class MainActivity : Activity() {
         fun button(text: Int, size: Float, action: () -> Unit) =
             Button(this).apply { setText(text); textSize = size; setOnClickListener { action() } }
         back = button(R.string.back, 14f) { goBack() }
+        battery = TextView(this).apply { textSize = 16f; setTextColor(Color.WHITE); setPadding(0, 0, dp(6), 0) }
+        phoneText = TextView(this).apply { textSize = 13f; typeface = Typeface.MONOSPACE; setPadding(0, dp(6), 0, 0) }
 
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -134,6 +147,8 @@ class MainActivity : Activity() {
         PhoneLaps.onSaveFailed = { Toast.makeText(this, getString(R.string.ref_not_saved, it), Toast.LENGTH_LONG).show() }
         PhoneLaps.onLap = { recorder?.lap(it) }
         PhoneLaps.onTuned = { recorder?.tuning(it) }
+        PhoneLaps.onMotion = { recorder?.motion(it) }
+        PhoneLaps.begin(this)
         if (PhoneLaps.tracks == null) loadTracks {}
         phoneLogText = TextView(this).apply { setText(R.string.phone_log_hint); textSize = 12f; alpha = 0.7f; maxLines = 2 }
         /** One side of the start screen: a heading, how it is doing, then its buttons. */
@@ -179,11 +194,16 @@ class MainActivity : Activity() {
         }
         val left = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            listOf(status, counters, message, driver).forEach { addView(it) }
+            listOf(status, counters, phoneText, message, driver).forEach { addView(it) }
         }
         details = LinearLayout(this).apply {
             addView(ScrollView(context).apply { addView(left) }, LinearLayout.LayoutParams(0, match, 1f))
             addView(list, LinearLayout.LayoutParams(0, match, 1f))
+        }
+        corner = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(battery)
+            addView(back, LinearLayout.LayoutParams(wrap, match))
         }
         root = SwipeLayout(this) { left ->
             if (left && dash.visibility == View.VISIBLE) open(sensors)
@@ -194,7 +214,7 @@ class MainActivity : Activity() {
             addView(sensors)
             addView(details)
             addView(home)
-            addView(back, FrameLayout.LayoutParams(wrap, strip, Gravity.TOP or Gravity.END))
+            addView(corner, FrameLayout.LayoutParams(wrap, strip, Gravity.TOP or Gravity.END))
         }
         // The dash fills the screen, but nothing except its bar goes under a camera cutout.
         root.setOnApplyWindowInsetsListener { _, insets ->
@@ -205,8 +225,8 @@ class MainActivity : Activity() {
             sensors.keepClear(l, r)
             details.setPadding(l + dp(12), strip, r + dp(12), dp(8))
             home.setPadding(l + dp(24), dp(8), r + dp(24), dp(8))
-            (back.layoutParams as FrameLayout.LayoutParams).rightMargin = r + dp(8)
-            back.requestLayout()
+            (corner.layoutParams as FrameLayout.LayoutParams).rightMargin = r + dp(8)
+            corner.requestLayout()
             insets
         }
         if (Build.VERSION.SDK_INT in 30..34) {              // from 15 this is always so
@@ -224,13 +244,15 @@ class MainActivity : Activity() {
 
     private fun open(screen: View) {
         for (v in listOf(home, dash, sensors, details)) v.visibility = if (v === screen) View.VISIBLE else View.GONE
-        back.visibility = if (screen === home) View.GONE else View.VISIBLE
+        corner.visibility = if (screen === home) View.GONE else View.VISIBLE
         root.swipes = driving()
         if (screen === dash && session !is DemoSession) startPhone()
         if (screen === sensors) {
             mayLocate()
             sensors.start()
         } else sensors.stop()
+        listenSignal(screen === details)
+        showPhone()
         keepAwake()
         // Android's back gesture means the same as the button; on the start screen it leaves the app.
         if (Build.VERSION.SDK_INT >= 33) {
@@ -291,6 +313,7 @@ class MainActivity : Activity() {
         if (PhoneRecorder.allowed(this)) startPhone()
         if (driving()) startPhoneLog()
         if (sensors.visibility == View.VISIBLE) { sensors.start(); keepAwake() }
+        listenSignal(details.visibility == View.VISIBLE)
         handler.post(refresh)
     }
 
@@ -298,6 +321,7 @@ class MainActivity : Activity() {
         super.onStop()
         handler.removeCallbacks(refresh)
         sensors.stop()
+        listenSignal(false)
         phoneG.stop()
         stopPhoneLog()              // Android gives an app in the background no sensors
         end()
@@ -353,6 +377,21 @@ class MainActivity : Activity() {
 
     /** The car's own while it sends anything. The demo shows its own. */
     private fun phoneShown() = stale && session !is DemoSession
+
+    /** Only for the Details screen; the phone log listens for itself. */
+    private fun listenSignal(on: Boolean) {
+        if (on == signalOn || on && !PhoneRecorder.allowed(this)) return
+        signalOn = on
+        gpsSignal = null; gpsGain = emptyMap()
+        if (on) signal.start() else signal.stop()
+    }
+
+    private fun showPhone() {
+        if (corner.visibility != View.VISIBLE) return
+        val b = PhoneSignal.battery(this)
+        battery.text = b?.let { getString(R.string.battery, it.percent) } ?: ""
+        if (details.visibility == View.VISIBLE) phoneText.text = phoneDetails(gpsSignal, gpsGain, b)
+    }
 
     private fun stopPhoneLog() {
         recorder?.stop()

@@ -10,11 +10,19 @@ the day's main result, not complete logs.
 
 ---
 
+## 2027-01-01
+
+Lap Analysis and the Track Editor open the phone app's logs, with the usual filters and no estimator.
+
+App 0.35 logs the phone filter's output at 100 Hz, vertical speed and acceleration included, in place of the raw IMU; both tabs time laps from it. In older logs the path between the 1 Hz fixes is filled in. Three Chuckwalla logs replayed as phone logs give the car's 19 laps, all within 0.05 s. Not yet tried on a phone.
+
 ## 2026-12-31
 
-App 0.31: the phone's accelerometer and gyro are read at 200 Hz and averaged to 100 by trapezoidal integration, against aliasing, for the filter, the calibration and the g-meter. On the Pixel's drive log it gives what the filter gives at the full 200 Hz, for half the work. Car replays: lap times within some ms of before. Not yet tried on a phone.
+App 0.31: the phone's accelerometer and gyro are read at 200 Hz and averaged to 100 by trapezoidal integration, against aliasing. First drive log from it: sensors steady at 198.5 Hz, but the phone lost its GPS satellites after a minute (cause unknown); the filter never started.
 
-The car's and the ground station's filters got their own short documents, as the phone's has. Found while checking them: the ground station's filter cannot recover once lost. Not fixed.
+App 0.32: satellite strength, GPS receiver gain and battery in the phone log and on Details, to tell interference from a blocked sky; battery % beside Back. Not yet tried on a phone.
+
+The car's and ground station's filters got their own short documents. The ground station's cannot recover once lost: not fixed.
 
 ## 2026-12-30
 

@@ -51,6 +51,7 @@ not in the usual place).
 | `decoder/src/main/.../PhoneTimer.kt` | laps from the car's position, else `Ins`, else `FixCurve` |
 | `decoder/src/main/.../FixCurve.kt` | the path between the fixes of the phone's slow GPS |
 | `decoder/src/main/.../TrackFile.kt`, `RefLap.kt` | the car's track files and the reference laps; `TrackFolder.kt` in `app/` reads and saves them |
+| `decoder/src/main/.../GpsSignal.kt` | satellite strength, receiver gain and battery, for Details and the log; `PhoneSignal.kt` in `app/` feeds it |
 | `decoder/src/main/.../PhoneLog.kt` | the phone log's lines; `PhoneRecorder.kt` in `app/` feeds it |
 | `decoder/src/main/.../PhoneSensors.kt` | what the phone sensor screen shows; `SensorView.kt` and `SensorPainter.kt` in `app/` |
 | `decoder/src/main/.../Demo.kt` | the synthetic car behind the Demo button |
@@ -168,17 +169,28 @@ phone's. It needs the precise Location permission, asked for when the dash first
   within 6 with 0.8 s; the first answer was up to 4.3 off. Not yet tried in a car.
 
 **Log phone GPS + IMU** (a switch under the buttons, off at first) records the
-phone's own sensors, to find out how well a phone could time laps by itself. The
-dash does not use them. Recording starts when the dash opens (not the demo's) and
+phone's own sensors and what its filter makes of them, to find out how well a phone
+can time laps by itself. Recording starts when the dash opens (not the demo's) and
 ends with **Back** or when the app is left or the screen is switched off; coming back
 to the dash starts a new file. The status line says **REC**, or **REC, NO GPS**
 without a fix in the last 3 s. It needs the precise Location permission, not the car.
 
 - File: `Download/TSL BT Dash/phone_<date>_<time>.csv` (Android 8 and 9: the app's own folder).
-- Holds the accelerometer and gyro at up to 200 Hz, every GPS fix the phone gives,
-  satellite counts, and every frame from the car with its lap times and position.
+- Holds every GPS fix the phone gives,
+  satellite counts and strength, the GPS receiver's gain if the phone gives it, the battery and
+  what it is plugged into, the filter's position, speed, angles and accelerations in the car's
+  axes (100 times a second while it runs; without GPS for 5 s, all but position and speed), and every frame from the car with its lap times and position.
   The lines are described at the top of the file (`PhoneLog.kt`).
-- Roughly 100 MB an hour (estimated). It holds the places you drive: do not commit one.
+- The ground station's **Lap Analysis** and **Track Editor** open it like a car's log
+  (`gui/phone_log.py`), with the usual filters and no estimator of their own. Laps are timed from the
+  phone's filter where it ran; elsewhere, and in older logs, from a path filled in between the 1 Hz
+  fixes (as `FixCurve.kt`; not over gaps of more than 2.5 s, nor with fixes claimed worse than 25 m).
+  `phoneAccLong`, `phoneAccLat` and `phoneAccVert` (curbs) are the filter's, in the car's axes;
+  `phoneAccelX` and such, in logs from before 0.34, the raw IMU in the phone's. The car's frames and the phone's own laps in the file are not read.
+- Until the filter runs (5 s parked, then some speeding up, braking and turning with GPS) there is
+  nothing of the IMU in it: app 0.34 no longer logs the raw readings, so a drive cannot be replayed
+  through a changed filter either.
+- Roughly 45 MB an hour while the filter runs. It holds the places you drive: do not commit one.
 
 **Dash** is the driving screen, landscape only:
 
@@ -207,7 +219,19 @@ does not interrupt the phone log. The flag, pit call and lap times are not shown
 The axes are the phone's, whichever way it is mounted: held upright, X is right, Y up and
 Z out of the screen. Each plot picks the smallest scale that fits.
 
+The battery's % is beside **Back** on every screen but the first.
+
 **Details** has everything the HUD shows as text, the counters and every channel.
+It also shows how well the phone hears the GPS satellites, to find out why there is no fix
+(app 0.32; not yet tried on a phone):
+
+| Line | Shows |
+|---|---|
+| GPS sats | used for the fix, heard at all, and listed by Android (also those it only expects) |
+| Signal | mean of the four strongest in each band. As a rule of thumb 35-45 dB-Hz is good, under 25 poor |
+| Gain | the receiver's own gain, if the phone gives it. Weak signal with the gain lower than usual: interference. Weak signal with the usual gain: something blocks the sky |
+| Battery | %, and what the phone is plugged into |
+
 Under the counters it lists each time the screen went blank, how long for, and
 whether the Bluetooth link was lost or stayed up:
 

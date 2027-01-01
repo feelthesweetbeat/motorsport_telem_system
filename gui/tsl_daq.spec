@@ -76,7 +76,7 @@ a = Analysis(
     # `turntable` is reached from no GUI code path at all yet; it ships so the
     # calibration workflow is available in the frozen build too.
     hiddenimports=[
-        "analysis", "laptiming", "filters", "mapview", "paths",
+        "analysis", "laptiming", "filters", "phone_log", "mapview", "paths",
         "fusion", "fusion_full", "turntable", "estimator_tab", "units",
         # boot_cal is imported INSIDE fusion_full.derive_channels(), the same
         # function-level trap described above for `fusion` - and it is on the
